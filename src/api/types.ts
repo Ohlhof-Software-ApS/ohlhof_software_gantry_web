@@ -1,0 +1,298 @@
+/** Body of every error response of the room API. */
+export interface ApiErrorBody {
+  error: string
+}
+
+/** GET /room/health response. */
+export interface HealthResponse {
+  store: 'available' | 'unavailable'
+}
+
+/** Known run statuses of the Gantry run queue. */
+export const RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_human',
+  'succeeded',
+  'needs_changes',
+  'failed',
+  'cancelled',
+  'interrupted',
+] as const
+
+/** A run status; unknown values are tolerated as plain strings. */
+export type RunStatus = (typeof RUN_STATUSES)[number] | (string & {})
+
+/** One run as listed by GET /room/status. */
+export interface RunSummary {
+  runId: string
+  status: RunStatus
+  workspace: string
+  run: string
+  createdAt: string
+  startedAt: string | null
+  updatedAt: string
+  spentUsd: number
+  estimateUsd: number
+  steps: unknown
+  waitingEscalationId: string | null
+  pid: number | null
+}
+
+/** GET /room/status response. */
+export interface StatusResponse {
+  runs: RunSummary[]
+}
+
+/** The kind of a room. */
+export type RoomKind = 'workspace' | 'general'
+
+/** A room: 'general' or 'ws-' plus a workspace name. */
+export interface Room {
+  id: string
+  kind: RoomKind
+  workspace: string
+  created: string
+}
+
+/** The id of the room that is not bound to a workspace. */
+export const GENERAL_ROOM_ID = 'general'
+
+/** GET /room/rooms response. */
+export interface RoomsResponse {
+  rooms: Room[]
+}
+
+/** POST /room/rooms body (workspace name or 'general'). */
+export interface CreateRoomRequest {
+  name: string
+}
+
+/** POST /room/rooms response. */
+export interface CreateRoomResponse {
+  room: Room
+}
+
+/** The role of a turn. */
+export type TurnRole = 'user' | 'assistant' | 'tool'
+
+/** A verbatim conversation turn. */
+export interface Turn {
+  id: number
+  roomId: string
+  role: TurnRole
+  voice: string
+  model: string
+  content: string
+  created: string
+}
+
+/** GET /room/rooms/`roomId`/turns response, oldest first. */
+export interface TurnsResponse {
+  turns: Turn[]
+}
+
+/** GET /room/turns/`turnId` response. */
+export interface TurnResponse {
+  turn: Turn
+}
+
+/** POST /room/rooms/`roomId`/turns body; answered with SSE. */
+export interface PostTurnRequest {
+  prompt: string
+  voice?: string
+}
+
+/** The kind of a search hit. */
+export type SearchHitKind = 'turn' | 'summary' | 'journal'
+
+/** One full-text search result. */
+export interface SearchHit {
+  kind: SearchHitKind
+  id: number
+  roomId: string
+  text: string
+  score: number
+  turnId: number | null
+  day: string | null
+  created: string
+}
+
+/** GET /room/search response. */
+export interface SearchResponse {
+  hits: SearchHit[]
+}
+
+/** The built-in voice ids a user can pick. */
+export const VOICE_IDS = ['lead', 'critic', 'ux', 'marketing'] as const
+
+/** One of the built-in voice ids. */
+export type VoiceId = (typeof VOICE_IDS)[number]
+
+/** The state of one voice in a room (nudge is computed by the server). */
+export interface VoiceState {
+  voiceId: string
+  turnsSinceLastSpoke: number
+  everSpoke: boolean
+  nudge: boolean
+  available: boolean
+  reason: string
+}
+
+/** GET /room/voices response. */
+export interface VoicesResponse {
+  room: string
+  voices: VoiceState[]
+}
+
+/** One answer option of an escalation. */
+export interface EscalationOption {
+  id: string
+  label: string
+  consequence: string
+}
+
+/** One waiting escalation of the inbox; id (runId.eN) is the escId used in URLs. */
+export interface InboxEscalation {
+  id: string
+  runId: string
+  workspace: string
+  run: string
+  escalationClass: string
+  question: string
+  context: string
+  options: EscalationOption[]
+  recommendation: string
+  signature: string
+  step: string | null
+  createdAt: string | null
+}
+
+/** GET /room/inbox response. */
+export interface InboxResponse {
+  escalations: InboxEscalation[]
+}
+
+/** POST /room/inbox/`escId`/draft body. */
+export interface DraftRequest {
+  room?: string
+}
+
+/** POST /room/inbox/`escId`/draft response. */
+export interface DraftResponse {
+  escalationId: string
+  draft: string
+}
+
+/** POST /room/inbox/`escId`/answer body (text or option required). */
+export interface AnswerRequest {
+  text?: string
+  option?: string
+  room?: string
+}
+
+/** POST /room/inbox/`escId`/answer response; the action is only proposed and does not execute. */
+export interface AnswerResponse {
+  action: RoomAction
+}
+
+/** The action kinds a voice or Frank may propose. */
+export const ACTION_KINDS = ['answer', 'validate', 'run', 'cancel', 'merge'] as const
+
+/** One action kind. */
+export type ActionKind = (typeof ACTION_KINDS)[number]
+
+/** The statuses of an action. */
+export const ACTION_STATUSES = ['proposed', 'approved', 'executed', 'rejected', 'failed'] as const
+
+/** One action status. */
+export type ActionStatus = (typeof ACTION_STATUSES)[number]
+
+/** An approval-gated action. */
+export interface RoomAction {
+  id: number
+  roomId: string
+  turnId: number | null
+  kind: ActionKind
+  params: Record<string, string>
+  status: ActionStatus
+  argv: string[]
+  outputTail: string
+  exitCode: number | null
+  error: string
+  proposedAt: string | null
+  approvedAt: string | null
+  executedAt: string | null
+  rejectedAt: string | null
+}
+
+/** GET /room/actions response, newest first. */
+export interface ActionsResponse {
+  actions: RoomAction[]
+}
+
+/** Response of approve and reject. */
+export interface ActionResponse {
+  action: RoomAction
+}
+
+/** The SSE event names of a turn answer. */
+export const TURN_EVENT_NAMES = ['started', 'context', 'tool', 'warning', 'answer', 'error', 'done'] as const
+
+/** One turn event name. */
+export type TurnEventName = (typeof TURN_EVENT_NAMES)[number]
+
+/** Payload of the started event. */
+export interface StartedData {
+  turnId: number
+  voice: string
+}
+
+/** Payload of the context event. */
+export interface ContextData {
+  items: unknown
+  labels: string[]
+  memoryTokens: number
+}
+
+/** Payload of a tool event. */
+export interface ToolData {
+  round: number
+  tool: string
+  label: string
+  truncated: boolean
+}
+
+/** Payload of a warning event. */
+export interface WarningData {
+  message: string
+}
+
+/** Payload of the answer event. */
+export interface AnswerData {
+  turnId: number
+  voice: string
+  model: string
+  content: string
+  proposedActionIds: number[]
+}
+
+/** Payload of an error event. */
+export interface ErrorData {
+  message: string
+}
+
+/** Payload of the final done event. */
+export interface DoneData {
+  turnId: number
+}
+
+/** A typed turn phase event; order: started, context, tool*, warning*, answer, warning?, done (error replaces the rest). */
+export type TurnEvent =
+  | { type: 'started'; data: StartedData }
+  | { type: 'context'; data: ContextData }
+  | { type: 'tool'; data: ToolData }
+  | { type: 'warning'; data: WarningData }
+  | { type: 'answer'; data: AnswerData }
+  | { type: 'error'; data: ErrorData }
+  | { type: 'done'; data: DoneData }
