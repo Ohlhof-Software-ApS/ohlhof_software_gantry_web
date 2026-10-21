@@ -3,6 +3,7 @@ import { ensureRoom, listRooms } from './api/client'
 import type { Room } from './api/types'
 import { GENERAL_ROOM_ID } from './api/types'
 import ChatPanel from './components/ChatPanel'
+import InboxPanel from './components/InboxPanel'
 import { ReferenceContext } from './components/ProvenanceBadge'
 import type { ProvenanceRef } from './components/ProvenanceBadge'
 import ReferenceViewer from './components/ReferenceViewer'
@@ -96,10 +97,7 @@ function App() {
   function renderSidePanel(panel: SidePanel) {
     switch (panel) {
       case 'inbox':
-        return (
-          /* SLOT inbox (WP 7: InboxPanel) */
-          <div className="p-4 text-sm text-neutral-500">Inbox</div>
-        )
+        return <InboxPanel key={`inbox-${authVersion}`} roomId={selectedRoomId} />
       case 'actions':
         return (
           /* SLOT actions (WP 8: ActionQueue) */
