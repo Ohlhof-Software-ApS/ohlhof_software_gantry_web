@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ensureRoom, listRooms } from './api/client'
 import type { Room } from './api/types'
 import { GENERAL_ROOM_ID } from './api/types'
+import { ActionQueue } from './components/ActionQueue'
 import ChatPanel from './components/ChatPanel'
 import InboxPanel from './components/InboxPanel'
 import { ReferenceContext } from './components/ProvenanceBadge'
@@ -10,6 +11,7 @@ import ReferenceViewer from './components/ReferenceViewer'
 import RoomSwitcher, { roomLabel } from './components/RoomSwitcher'
 import SearchPanel from './components/SearchPanel'
 import SettingsPanel from './components/SettingsPanel'
+import { StatusBoard } from './components/StatusBoard'
 
 /** The side panels of the shell. */
 export type SidePanel = 'inbox' | 'actions' | 'status' | 'search'
@@ -99,15 +101,9 @@ function App() {
       case 'inbox':
         return <InboxPanel key={`inbox-${authVersion}`} roomId={selectedRoomId} />
       case 'actions':
-        return (
-          /* SLOT actions (WP 8: ActionQueue) */
-          <div className="p-4 text-sm text-neutral-500">Actions</div>
-        )
+        return <ActionQueue key={`actions-${authVersion}`} roomId={selectedRoomId} />
       case 'status':
-        return (
-          /* SLOT status (WP 8: StatusBoard) */
-          <div className="p-4 text-sm text-neutral-500">Status</div>
-        )
+        return <StatusBoard key={`status-${authVersion}`} />
       case 'search':
         return <SearchPanel roomId={selectedRoomId} roomName={roomLabel(selectedRoom)} />
     }
