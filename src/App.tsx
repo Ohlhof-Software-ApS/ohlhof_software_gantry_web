@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ensureRoom, listRooms } from './api/client'
 import type { Room } from './api/types'
 import { GENERAL_ROOM_ID } from './api/types'
+import ChatPanel from './components/ChatPanel'
 import RoomSwitcher, { roomLabel } from './components/RoomSwitcher'
 import SettingsPanel from './components/SettingsPanel'
 
@@ -136,9 +137,8 @@ function App() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <main className={`${mobileView === 'chat' ? 'flex' : 'hidden'} min-w-0 flex-1 flex-col lg:flex`}>
-          {/* SLOT chat (WP 5: ChatPanel roomId={selectedRoomId}) */}
-          <div className="p-4 text-sm text-neutral-500">Conversation for {roomLabel(selectedRoom)} – coming next</div>
+        <main className={`${mobileView === 'chat' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 flex-col lg:flex`}>
+          <ChatPanel key={`${selectedRoomId}-${authVersion}`} roomId={selectedRoomId} />
         </main>
 
         <aside
