@@ -1,46 +1,44 @@
-import { useRef, useState } from 'react'
-import { ApiError, approveAction, listActions, rejectAction } from '../api/client'
+import { useEffect, useRef, useState } from 'react'
+import { Check, ListChecks, LoaderCircle, RotateCw, TriangleAlert, X } from 'lucide-react'
+import { approveAction, isUnauthorized, listActions, rejectAction } from '../api/client'
 import type { RoomAction } from '../api/types'
 import { usePolling } from '../hooks/usePolling'
 import { allowedButtons, displayState, isTerminal, showsOutput, statusText } from '../lib/actionState'
 import type { ActionDisplayState } from '../lib/actionState'
+import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
 
-type Filter = 'all' | 'proposed' | 'executed' | 'rejected' | 'failed'
+type Filter = 'all' | 'proposed' | 'approved' | 'executed' | 'rejected' | 'failed'
 type Scope = 'all' | 'room'
 type PendingKind = 'approve' | 'reject'
 
-const FILTERS: Filter[] = ['all', 'proposed', 'executed', 'rejected', 'failed']
+const FILTERS: Filter[] = ['all', 'proposed', 'approved', 'executed', 'rejected', 'failed']
 
 const STATE_STYLES: Record<ActionDisplayState, string> = {
-  proposed: 'bg-amber-100 text-amber-800 border-amber-300',
-  approved: 'bg-blue-100 text-blue-800 border-blue-300',
-  executed: 'bg-green-100 text-green-800 border-green-300',
-  rejected: 'bg-neutral-200 text-neutral-700 border-neutral-300',
-  failed: 'bg-red-100 text-red-800 border-red-300',
-  unknown: 'bg-neutral-100 text-neutral-600 border-neutral-300',
+  proposed: 'border-warning/40 bg-warning/10 text-warning',
+  approved: 'border-info/40 bg-info/10 text-info',
+  executed: 'border-success/40 bg-success/10 text-success',
+  rejected: 'border-border bg-surface-muted text-fg-muted',
+  failed: 'border-danger/40 bg-danger/10 text-danger',
+  unknown: 'border-border bg-surface-muted text-fg-subtle',
 }
 
-function describeError(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return 'unauthorized – open settings and enter the token'
-    if (err.status === 503) return `room store unavailable (${err.message})`
-    return err.message
-  }
-  if (err instanceof Error) return err.message
-  return String(err)
+const EMPTY_HINT = 'Voices propose actions here; nothing runs until you approve.'
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }
 
 function formatTime(raw: string | null | undefined): string {
   if (!raw) return ''
   const d = new Date(raw)
-  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString()
+  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
 }
 
-/** Props of the action queue; `roomId` enables the optional this-room scope. */
-export type ActionQueueProps = { roomId?: string }
+/** Props of the action queue: `roomId` enables the this-room scope, `onDecided` fires after approve or reject, `onCount` gets the proposed count. */
+export type ActionQueueProps = { roomId?: string; onDecided?: () => void; onCount?: (n: number) => void }
 
-/** The approval-gated action queue: states, verbatim argv and output, and explicit Approve and Reject buttons. */
-export function ActionQueue({ roomId }: ActionQueueProps) {
+/** The approval-gated action queue: state filters, verbatim argv and output, and explicit Approve and Reject buttons. */
+export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
   const [filter, setFilter] = useState<Filter>('all')
   const [scope, setScope] = useState<Scope>('all')
   const [overrides, setOverrides] = useState<Record<number, RoomAction>>({})
@@ -55,6 +53,11 @@ export function ActionQueue({ roomId }: ActionQueueProps) {
     [room],
   )
 
+  useEffect(() => {
+    if (!data || room) return
+    onCount?.((data.actions ?? []).filter((a) => displayState(a) === 'proposed').length)
+  }, [data, room, onCount])
+
   const actions: RoomAction[] = (data?.actions ?? []).map((a) => {
     const o = overrides[a.id]
     if (o && !isTerminal(displayState(a))) return o
@@ -62,20 +65,24 @@ export function ActionQueue({ roomId }: ActionQueueProps) {
   })
   const visible = actions.filter((a) => filter === 'all' || displayState(a) === filter)
 
+  function dismissCardError(id: number) {
+    setCardErrors((e) => {
+      const next = { ...e }
+      delete next[id]
+      return next
+    })
+  }
+
   async function decide(action: RoomAction, kind: PendingKind) {
     if (pendingRef.current.has(action.id)) return
     pendingRef.current.add(action.id)
     setPending((p) => ({ ...p, [action.id]: kind }))
-    setCardErrors((e) => {
-      const next = { ...e }
-      delete next[action.id]
-      return next
-    })
+    dismissCardError(action.id)
     try {
       const res = kind === 'approve' ? await approveAction(action.id) : await rejectAction(action.id)
       if (res.action) setOverrides((o) => ({ ...o, [action.id]: res.action }))
     } catch (err) {
-      setCardErrors((e) => ({ ...e, [action.id]: describeError(err) }))
+      if (!isUnauthorized(err)) setCardErrors((e) => ({ ...e, [action.id]: messageOf(err) }))
     } finally {
       pendingRef.current.delete(action.id)
       setPending((p) => {
@@ -84,144 +91,220 @@ export function ActionQueue({ roomId }: ActionQueueProps) {
         return next
       })
       refresh()
+      onDecided?.()
     }
+  }
+
+  let body
+  if (!data && error) {
+    body = <ErrorState message={error} onRetry={refresh} />
+  } else if (!data) {
+    body = <LoadingSkeleton rows={3} />
+  } else if (visible.length === 0) {
+    body =
+      filter === 'all' ? (
+        <EmptyState icon={ListChecks} title="No actions" hint={EMPTY_HINT} />
+      ) : (
+        <EmptyState icon={ListChecks} title={`No ${filter} actions`} hint="Pick another filter to see the rest." />
+      )
+  } else {
+    body = (
+      <ul className="flex flex-col gap-2">
+        {visible.map((a) => {
+          const state = displayState(a)
+          const buttons = allowedButtons(a)
+          const busy = pending[a.id]
+          const params = Object.entries(a.params ?? {})
+          const argv = a.argv ?? []
+          return (
+            <li key={a.id} className="flex flex-col gap-2 rounded-card border border-border bg-surface p-3 text-sm">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="font-mono text-xs text-fg-subtle">#{a.id}</span>
+                <span className="font-medium text-fg">{a.kind}</span>
+                <span className={`rounded-badge border px-1.5 py-px text-[11px] font-medium ${STATE_STYLES[state]}`}>
+                  {statusText(a)}
+                </span>
+                <span className="ml-auto min-w-0 truncate font-mono text-xs text-fg-subtle">{a.roomId}</span>
+              </div>
+              {(a.proposedAt || a.executedAt || a.rejectedAt) && (
+                <div className="flex flex-wrap gap-x-3 text-xs text-fg-subtle">
+                  {a.proposedAt && <span>proposed {formatTime(a.proposedAt)}</span>}
+                  {a.executedAt && <span>executed {formatTime(a.executedAt)}</span>}
+                  {a.rejectedAt && <span>rejected {formatTime(a.rejectedAt)}</span>}
+                </div>
+              )}
+              {params.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {params.map(([k, v]) => (
+                    <span
+                      key={k}
+                      className="rounded-badge bg-surface-muted px-1.5 font-mono text-xs break-all text-fg-muted"
+                    >
+                      {k}={String(v)}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-fg-subtle">argv</span>
+                <div className="flex flex-wrap gap-1">
+                  {argv.map((arg, i) => (
+                    <code
+                      key={i}
+                      className="rounded-badge border border-border bg-surface-muted px-1.5 font-mono text-xs whitespace-pre-wrap break-all text-fg"
+                    >
+                      {arg}
+                    </code>
+                  ))}
+                  {argv.length === 0 && <span className="text-xs text-fg-subtle">(empty)</span>}
+                </div>
+              </div>
+              {showsOutput(state) && (
+                <div className="flex flex-col gap-1">
+                  <div className="flex flex-wrap gap-x-3 text-xs">
+                    {a.exitCode !== null && a.exitCode !== undefined && (
+                      <span className={a.exitCode === 0 ? 'text-success' : 'font-semibold text-danger'}>
+                        exit {a.exitCode}
+                      </span>
+                    )}
+                    {a.error && <span className="break-all text-danger">error: {a.error}</span>}
+                  </div>
+                  {a.outputTail && (
+                    <pre className="max-h-64 overflow-auto rounded-control border border-border bg-surface-muted p-2 font-mono text-xs whitespace-pre-wrap break-all text-fg">
+                      {a.outputTail}
+                    </pre>
+                  )}
+                </div>
+              )}
+              {cardErrors[a.id] && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-control border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs text-danger"
+                >
+                  <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 break-words">{cardErrors[a.id]}</span>
+                  <button
+                    type="button"
+                    onClick={() => dismissCardError(a.id)}
+                    aria-label="Dismiss"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-control hover:bg-danger/10"
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+              {buttons.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {buttons.includes('approve') && (
+                    <button
+                      type="button"
+                      disabled={busy !== undefined}
+                      onClick={() => void decide(a, 'approve')}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control bg-success px-3 text-sm font-medium text-bg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
+                    >
+                      {busy === 'approve' ? (
+                        <LoaderCircle className="h-4 w-4 animate-spin" strokeWidth={1.75} aria-hidden="true" />
+                      ) : (
+                        <Check className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                      )}
+                      {busy === 'approve' ? 'Running…' : 'Approve & run'}
+                    </button>
+                  )}
+                  {buttons.includes('reject') && (
+                    <button
+                      type="button"
+                      disabled={busy !== undefined}
+                      onClick={() => void decide(a, 'reject')}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border bg-surface px-3 text-sm font-medium text-fg hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
+                    >
+                      {busy === 'reject' ? (
+                        <LoaderCircle className="h-4 w-4 animate-spin" strokeWidth={1.75} aria-hidden="true" />
+                      ) : (
+                        <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                      )}
+                      {busy === 'reject' ? 'Rejecting…' : 'Reject'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    )
   }
 
   return (
     <div className="flex w-full flex-col gap-3 p-3">
       <div className="flex items-center gap-2">
-        <h2 className="flex-1 text-sm font-semibold">Actions ({visible.length})</h2>
-        {loading && <span className="text-xs text-neutral-500">loading…</span>}
+        <h2 className="flex-1 text-sm font-semibold text-fg">
+          Actions <span className="font-normal text-fg-subtle tabular-nums">{data ? visible.length : ''}</span>
+        </h2>
         <button
           type="button"
           onClick={refresh}
-          className="rounded bg-neutral-200 px-3 py-1 text-sm hover:bg-neutral-300"
+          aria-label="Refresh actions"
+          title="Refresh"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg"
         >
-          Refresh
+          <RotateCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
 
-      <div className="flex flex-wrap gap-1">
-        {FILTERS.map((f) => (
-          <button
-            key={f}
-            type="button"
-            onClick={() => setFilter(f)}
-            aria-pressed={filter === f}
-            className={`rounded-full px-2 py-0.5 text-xs ${
-              filter === f ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
-            }`}
-          >
-            {f}
-          </button>
-        ))}
-        {roomId && (
+      <div
+        role="group"
+        aria-label="Filter actions"
+        className="flex gap-0.5 overflow-x-auto rounded-control border border-border bg-surface-muted p-0.5"
+      >
+        {FILTERS.map((f) => {
+          const active = filter === f
+          return (
+            <button
+              key={f}
+              type="button"
+              onClick={() => setFilter(f)}
+              aria-pressed={active}
+              className={`min-h-10 shrink-0 rounded-control px-2.5 text-xs capitalize md:min-h-8 ${
+                active ? 'bg-surface font-medium text-fg shadow-sm ring-1 ring-border' : 'text-fg-muted hover:text-fg'
+              }`}
+            >
+              {f}
+            </button>
+          )
+        })}
+      </div>
+
+      {roomId && (
+        <div className="flex items-center gap-2 text-xs text-fg-subtle">
+          <span>Scope</span>
           <button
             type="button"
             onClick={() => setScope((s) => (s === 'all' ? 'room' : 'all'))}
             aria-pressed={scope === 'room'}
-            className={`ml-auto rounded-full px-2 py-0.5 text-xs ${
-              scope === 'room' ? 'bg-sky-700 text-white' : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+            className={`inline-flex min-h-8 items-center rounded-full border px-2.5 text-xs ${
+              scope === 'room'
+                ? 'border-accent/40 bg-accent-soft font-medium text-accent'
+                : 'border-border bg-surface text-fg-muted hover:text-fg'
             }`}
           >
-            {scope === 'room' ? `room ${roomId}` : 'all rooms'}
+            {scope === 'room' ? `this room (${roomId})` : 'all rooms'}
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
-      {error && <div className="rounded border border-red-300 bg-red-50 px-2 py-1 text-sm text-red-700">{error}</div>}
-      {data && visible.length === 0 && <p className="text-sm text-neutral-500">No actions.</p>}
+      {data && error && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-control bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+        >
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate" title={error}>
+            Refresh failed - showing the last loaded list
+          </span>
+        </div>
+      )}
 
-      {visible.map((a) => {
-        const state = displayState(a)
-        const buttons = allowedButtons(a)
-        const busy = pending[a.id]
-        const params = Object.entries(a.params ?? {})
-        return (
-          <div key={a.id} className="flex flex-col gap-2 rounded border border-neutral-200 bg-white p-2 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono font-semibold">#{a.id}</span>
-              <span className="font-medium">{a.kind}</span>
-              <span className={`rounded-full border px-2 text-xs ${STATE_STYLES[state]}`}>{statusText(a)}</span>
-              <span className="text-xs text-neutral-500">{a.roomId}</span>
-            </div>
-            <div className="flex flex-wrap gap-x-3 text-xs text-neutral-500">
-              {a.proposedAt && <span>proposed {formatTime(a.proposedAt)}</span>}
-              {a.executedAt && <span>executed {formatTime(a.executedAt)}</span>}
-              {a.rejectedAt && <span>rejected {formatTime(a.rejectedAt)}</span>}
-            </div>
-            {params.length > 0 && (
-              <div className="flex flex-wrap gap-1 text-xs">
-                {params.map(([k, v]) => (
-                  <span key={k} className="rounded bg-neutral-100 px-1 font-mono break-all">
-                    {k}={String(v)}
-                  </span>
-                ))}
-              </div>
-            )}
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-neutral-500">argv</span>
-              <div className="flex flex-wrap gap-1">
-                {(a.argv ?? []).map((arg, i) => (
-                  <code
-                    key={i}
-                    className="rounded border border-neutral-300 bg-neutral-50 px-1 font-mono text-xs whitespace-pre-wrap break-all"
-                  >
-                    {arg}
-                  </code>
-                ))}
-                {(a.argv ?? []).length === 0 && <span className="text-xs text-neutral-400">(empty)</span>}
-              </div>
-            </div>
-            {showsOutput(state) && (
-              <div className="flex flex-col gap-1">
-                <div className="flex flex-wrap gap-x-3 text-xs">
-                  {a.exitCode !== null && a.exitCode !== undefined && (
-                    <span className={a.exitCode === 0 ? 'text-green-700' : 'font-semibold text-red-700'}>
-                      exit {a.exitCode}
-                    </span>
-                  )}
-                  {a.error && <span className="text-red-700 break-all">error: {a.error}</span>}
-                </div>
-                {a.outputTail && (
-                  <pre className="max-h-64 overflow-auto rounded bg-neutral-900 p-2 font-mono text-xs text-neutral-100 whitespace-pre-wrap break-all">
-                    {a.outputTail}
-                  </pre>
-                )}
-              </div>
-            )}
-            {cardErrors[a.id] && (
-              <div className="rounded border border-red-300 bg-red-50 px-2 py-1 text-xs text-red-700">
-                {cardErrors[a.id]}
-              </div>
-            )}
-            {buttons.length > 0 && (
-              <div className="flex gap-2">
-                {buttons.includes('approve') && (
-                  <button
-                    type="button"
-                    disabled={busy !== undefined}
-                    onClick={() => void decide(a, 'approve')}
-                    className="rounded bg-green-700 px-3 py-1 text-sm text-white hover:bg-green-600 disabled:opacity-50"
-                  >
-                    {busy === 'approve' ? 'Running…' : 'Approve'}
-                  </button>
-                )}
-                {buttons.includes('reject') && (
-                  <button
-                    type="button"
-                    disabled={busy !== undefined}
-                    onClick={() => void decide(a, 'reject')}
-                    className="rounded bg-neutral-200 px-3 py-1 text-sm hover:bg-neutral-300 disabled:opacity-50"
-                  >
-                    {busy === 'reject' ? 'Rejecting…' : 'Reject'}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )
-      })}
+      {body}
     </div>
   )
 }

@@ -1,40 +1,44 @@
 import { useRef, useState } from 'react'
-import { ApiError, answerEscalation, draftEscalation } from '../api/client'
+import { Check, LoaderCircle, Send, Sparkles, Star, TriangleAlert } from 'lucide-react'
+import { answerEscalation, draftEscalation } from '../api/client'
 import type { AnswerRequest, InboxEscalation, RoomAction } from '../api/types'
 
+const RED = 'bg-red-100 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-900'
+const ORANGE =
+  'bg-orange-100 text-orange-800 border-orange-300 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-900'
+const AMBER = 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-900'
+
 const CLASS_STYLES: Record<string, string> = {
-  contract_change: 'bg-red-100 text-red-800 border-red-300',
-  security_rule: 'bg-red-100 text-red-800 border-red-300',
-  shared_vs_split: 'bg-violet-100 text-violet-800 border-violet-300',
-  unmeasured_external_behaviour: 'bg-sky-100 text-sky-800 border-sky-300',
-  env_failure: 'bg-orange-100 text-orange-800 border-orange-300',
-  manifest_change: 'bg-amber-100 text-amber-800 border-amber-300',
-  ci_config_change: 'bg-amber-100 text-amber-800 border-amber-300',
-  capture_approval: 'bg-teal-100 text-teal-800 border-teal-300',
-  cost_fuse: 'bg-rose-100 text-rose-800 border-rose-300',
-  merge_conflict: 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-300',
-  call_failure: 'bg-orange-100 text-orange-800 border-orange-300',
-  review_red: 'bg-red-100 text-red-800 border-red-300',
+  contract_change: RED,
+  security_rule: RED,
+  shared_vs_split:
+    'bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-950/60 dark:text-violet-300 dark:border-violet-900',
+  unmeasured_external_behaviour:
+    'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-900',
+  env_failure: ORANGE,
+  manifest_change: AMBER,
+  ci_config_change: AMBER,
+  capture_approval: 'bg-teal-100 text-teal-800 border-teal-300 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-900',
+  cost_fuse: 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-900',
+  merge_conflict:
+    'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-300 dark:bg-fuchsia-950/60 dark:text-fuchsia-300 dark:border-fuchsia-900',
+  call_failure: ORANGE,
+  review_red: RED,
 }
 
-const DEFAULT_CLASS_STYLE = 'bg-neutral-100 text-neutral-800 border-neutral-300'
+const DEFAULT_CLASS_STYLE =
+  'bg-neutral-100 text-neutral-800 border-neutral-300 dark:bg-neutral-800 dark:text-neutral-200 dark:border-neutral-700'
 
 const LONG_CONTEXT_CHARS = 400
 
-function describeError(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return 'unauthorized – open settings and enter the token'
-    if (err.status === 404) return `unknown escalation (${err.message})`
-    return err.message
-  }
-  if (err instanceof Error) return err.message
-  return String(err)
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }
 
 function formatTime(raw: string | null): string {
   if (!raw) return ''
   const d = new Date(raw)
-  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString()
+  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
 }
 
 /** Props of one escalation card: the inbox item, the current room and a callback after the answer was proposed. */
@@ -44,7 +48,7 @@ export type EscalationCardProps = {
   onSubmitted?: (action: RoomAction) => void
 }
 
-/** One waiting escalation: run, class, question, context, options and recommendation, with lead draft and answer proposal. */
+/** One waiting escalation: run, class, question, context, option chips and recommendation, with lead draft and answer proposal. */
 export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProps) {
   const options = Array.isArray(item.options) ? item.options : []
   const recommended = options.find((o) => o.id === item.recommendation) ?? null
@@ -70,7 +74,7 @@ export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProp
       const res = await draftEscalation(item.id, roomId)
       setText(res.draft ?? '')
     } catch (err) {
-      setError(describeError(err))
+      setError(messageOf(err))
     } finally {
       busyRef.current = false
       setDrafting(false)
@@ -92,7 +96,7 @@ export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProp
       setSubmittedAction(res.action)
       onSubmitted?.(res.action)
     } catch (err) {
-      setError(describeError(err))
+      setError(messageOf(err))
     } finally {
       busyRef.current = false
       setSubmitting(false)
@@ -105,74 +109,80 @@ export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProp
   const created = formatTime(item.createdAt)
 
   return (
-    <article className="flex w-full flex-col gap-2 rounded border border-neutral-200 bg-white p-3">
-      <div className="flex flex-wrap items-start gap-2">
+    <article className="flex w-full flex-col gap-3 rounded-card border border-border bg-surface p-3">
+      <header className="flex flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">{runName || item.runId}</div>
-          <div className="break-all font-mono text-xs text-neutral-500">{item.runId}</div>
+          <div className="truncate text-sm font-medium text-fg">{runName || item.runId}</div>
+          <div className="font-mono text-xs break-all text-fg-subtle">{item.runId}</div>
           {(item.step || created) && (
-            <div className="flex flex-wrap gap-x-2 text-xs text-neutral-500">
+            <div className="flex flex-wrap gap-x-2 text-xs text-fg-subtle">
               {item.step && <span>step {item.step}</span>}
               {created && <span>{created}</span>}
             </div>
           )}
         </div>
         <span
-          className={`rounded-full border px-2 py-0.5 font-mono text-[11px] ${CLASS_STYLES[item.escalationClass] ?? DEFAULT_CLASS_STYLE}`}
+          className={`rounded-badge border px-1.5 py-px font-mono text-[11px] ${
+            CLASS_STYLES[item.escalationClass] ?? DEFAULT_CLASS_STYLE
+          }`}
         >
           {item.escalationClass || 'other'}
         </span>
-      </div>
+      </header>
 
-      <p className="whitespace-pre-wrap break-words text-sm font-semibold">{item.question}</p>
+      <p className="text-sm font-semibold whitespace-pre-wrap break-words text-fg">{item.question}</p>
 
       {context.trim() !== '' && (
-        <details open={contextShort} className="rounded bg-neutral-50 px-2 py-1">
-          <summary className="cursor-pointer text-xs text-neutral-600">Context</summary>
-          <div className="mt-1 whitespace-pre-wrap break-words text-xs text-neutral-800">{context}</div>
+        <details open={contextShort} className="rounded-control bg-surface-muted px-2.5 py-1.5">
+          <summary className="cursor-pointer text-xs font-medium text-fg-muted">Context</summary>
+          <div className="mt-1 text-xs whitespace-pre-wrap break-words text-fg">{context}</div>
         </details>
       )}
 
-      {item.recommendation && (
-        <p className="text-xs text-neutral-700">
-          Gantry recommends: <span className="font-semibold">{recommended ? recommended.label : item.recommendation}</span>
+      {item.recommendation && !recommended && (
+        <p className="text-xs text-fg-muted">
+          Gantry recommends: <span className="font-semibold text-fg">{item.recommendation}</span>
         </p>
       )}
 
       {options.length > 0 && (
-        <fieldset className="flex flex-col gap-1" disabled={pending || readOnly}>
-          <legend className="mb-1 text-xs font-medium text-neutral-600">Option</legend>
-          {options.map((o) => (
-            <label key={o.id} className="flex items-start gap-2 text-sm">
-              <input
-                type="radio"
-                name={`option-${item.id}`}
-                value={o.id}
-                checked={option === o.id}
-                onChange={() => setOption(o.id)}
-                className="mt-1"
-              />
-              <span className="min-w-0 flex-1">
-                <span className="font-medium">{o.label || o.id}</span>
-                {o.id === item.recommendation && (
-                  <span className="ml-1 rounded bg-emerald-100 px-1 text-[11px] text-emerald-800">recommended</span>
-                )}
-                {o.consequence && <span className="block text-xs text-neutral-500">{o.consequence}</span>}
-              </span>
-            </label>
-          ))}
-          <label className="flex items-start gap-2 text-sm text-neutral-600">
-            <input
-              type="radio"
-              name={`option-${item.id}`}
-              value=""
-              checked={option === ''}
-              onChange={() => setOption('')}
-              className="mt-1"
-            />
-            <span>No option (text only)</span>
-          </label>
-        </fieldset>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-fg-muted">Option (click again for text only)</span>
+          <div role="radiogroup" aria-label="Answer option" className="flex flex-col gap-1.5">
+            {options.map((o) => {
+              const active = option === o.id
+              const rec = o.id === item.recommendation
+              return (
+                <button
+                  key={o.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  disabled={pending || readOnly}
+                  onClick={() => setOption(active ? '' : o.id)}
+                  className={`flex min-h-10 w-full flex-col items-start gap-0.5 rounded-control border px-3 py-2 text-left text-sm disabled:cursor-not-allowed disabled:opacity-60 ${
+                    active
+                      ? 'border-accent bg-accent-soft text-fg ring-1 ring-accent'
+                      : rec
+                        ? 'border-accent/40 bg-surface text-fg hover:bg-surface-muted'
+                        : 'border-border bg-surface text-fg hover:bg-surface-muted'
+                  }`}
+                >
+                  <span className="flex w-full items-center gap-2">
+                    <span className="min-w-0 flex-1 font-medium">{o.label || o.id}</span>
+                    {rec && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-badge bg-accent-soft px-1.5 text-[11px] font-medium text-accent">
+                        <Star className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                        recommended
+                      </span>
+                    )}
+                  </span>
+                  {o.consequence && <span className="text-xs text-fg-subtle">{o.consequence}</span>}
+                </button>
+              )
+            })}
+          </div>
+        </div>
       )}
 
       <textarea
@@ -180,8 +190,9 @@ export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProp
         onChange={(e) => setText(e.target.value)}
         disabled={pending || readOnly}
         rows={4}
+        aria-label="Answer text"
         placeholder="Answer text (optional when an option is picked)"
-        className="w-full resize-y rounded border border-neutral-300 px-2 py-1 text-sm disabled:bg-neutral-100"
+        className="w-full resize-y rounded-control border border-border bg-bg px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none disabled:opacity-60"
       />
 
       <div className="flex flex-wrap gap-2">
@@ -189,25 +200,48 @@ export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProp
           type="button"
           onClick={() => void askDraft()}
           disabled={pending || readOnly}
-          className="rounded bg-neutral-200 px-3 py-1 text-sm hover:bg-neutral-300 disabled:opacity-50"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border bg-surface px-3 text-sm font-medium text-fg hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
         >
+          {drafting ? (
+            <LoaderCircle className="h-4 w-4 animate-spin" strokeWidth={1.75} aria-hidden="true" />
+          ) : (
+            <Sparkles className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          )}
           {drafting ? 'Drafting…' : 'Ask lead for draft'}
         </button>
         <button
           type="button"
           onClick={() => void submit()}
           disabled={!canSubmit}
-          className="rounded bg-neutral-900 px-3 py-1 text-sm text-white hover:bg-neutral-700 disabled:opacity-50"
+          className="inline-flex min-h-10 items-center gap-1.5 rounded-control bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
         >
-          {submitting ? 'Submitting…' : 'Submit answer'}
+          {submitting ? (
+            <LoaderCircle className="h-4 w-4 animate-spin" strokeWidth={1.75} aria-hidden="true" />
+          ) : (
+            <Send className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          )}
+          {submitting ? 'Proposing…' : 'Propose answer'}
         </button>
       </div>
 
-      {error && <div className="rounded border border-red-300 bg-red-50 px-2 py-1 text-sm text-red-700">{error}</div>}
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-control border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-sm text-danger"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          <span className="min-w-0 break-words">{error}</span>
+        </div>
+      )}
       {submittedAction && (
-        <div className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-sm text-emerald-800" aria-live="polite">
-          Answer proposed as action #{submittedAction.id}. It awaits your approval in the action queue; nothing has been
-          executed yet.
+        <div
+          aria-live="polite"
+          className="flex items-start gap-2 rounded-control border border-success/30 bg-success/10 px-2.5 py-1.5 text-sm text-success"
+        >
+          <Check className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          <span className="min-w-0">
+            Proposed as action #{submittedAction.id}. It awaits your approval in Actions; nothing has run yet.
+          </span>
         </div>
       )}
     </article>

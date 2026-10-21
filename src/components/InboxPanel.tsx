@@ -1,24 +1,25 @@
 import { useEffect, useState } from 'react'
-import { ApiError, getInbox } from '../api/client'
+import { Inbox, RotateCw, TriangleAlert } from 'lucide-react'
+import { getInbox } from '../api/client'
 import type { InboxEscalation, RoomAction } from '../api/types'
 import EscalationCard from './EscalationCard'
+import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
 
-function describeError(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.status === 401) return 'unauthorized – open settings and enter the token'
-    if (err.status === 503) return `room store unavailable (${err.message})`
-    return err.message
-  }
-  if (err instanceof Error) return err.message
-  return String(err)
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }
 
-/** Props of the inbox panel: the current room and a callback after an answer was proposed. */
-export type InboxPanelProps = { roomId: string; onAnswered?: (action: RoomAction) => void }
+/** Props of the inbox panel: current room, an external refresh key, a callback after an answer was proposed and the count report. */
+export type InboxPanelProps = {
+  roomId: string
+  refreshKey?: number
+  onAnswered?: (action: RoomAction) => void
+  onCount?: (n: number) => void
+}
 
 /** Lists the waiting Gantry escalations; answers are only proposed as actions that still need approval. */
-export function InboxPanel({ roomId, onAnswered }: InboxPanelProps) {
-  const [items, setItems] = useState<InboxEscalation[]>([])
+export function InboxPanel({ roomId, refreshKey = 0, onAnswered, onCount }: InboxPanelProps) {
+  const [items, setItems] = useState<InboxEscalation[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reload, setReload] = useState(0)
@@ -26,13 +27,14 @@ export function InboxPanel({ roomId, onAnswered }: InboxPanelProps) {
   useEffect(() => {
     let active = true
     setLoading(true)
-    setError(null)
     getInbox()
       .then((res) => {
-        if (active) setItems(res.escalations ?? [])
+        if (!active) return
+        setItems(res.escalations ?? [])
+        setError(null)
       })
       .catch((err: unknown) => {
-        if (active) setError(describeError(err))
+        if (active) setError(messageOf(err))
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -40,27 +42,70 @@ export function InboxPanel({ roomId, onAnswered }: InboxPanelProps) {
     return () => {
       active = false
     }
-  }, [reload])
+  }, [reload, refreshKey])
+
+  useEffect(() => {
+    if (items) onCount?.(items.length)
+  }, [items, onCount])
+
+  function submitted(action: RoomAction) {
+    onAnswered?.(action)
+    setReload((v) => v + 1)
+  }
+
+  const retry = () => setReload((v) => v + 1)
+
+  let body
+  if (items === null && error) body = <ErrorState message={error} onRetry={retry} />
+  else if (items === null) body = <LoadingSkeleton rows={3} />
+  else if (items.length === 0)
+    body = <EmptyState icon={Inbox} title="Inbox is clear" hint="Runs that need your decision appear here." />
+  else
+    body = (
+      <div className="flex flex-col gap-3">
+        {items.map((item) => (
+          <EscalationCard key={item.id} item={item} roomId={roomId} onSubmitted={submitted} />
+        ))}
+      </div>
+    )
 
   return (
     <div className="flex w-full flex-col gap-3 p-3">
       <div className="flex items-center gap-2">
-        <h2 className="flex-1 text-sm font-semibold">Waiting escalations ({items.length})</h2>
+        <h2 className="flex-1 text-sm font-semibold text-fg">
+          Waiting escalations{' '}
+          <span className="font-normal text-fg-subtle tabular-nums">{items ? items.length : ''}</span>
+        </h2>
         <button
           type="button"
-          onClick={() => setReload((v) => v + 1)}
+          onClick={retry}
           disabled={loading}
-          className="rounded bg-neutral-200 px-3 py-1 text-sm hover:bg-neutral-300 disabled:opacity-50"
+          aria-label="Refresh inbox"
+          title="Refresh"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg disabled:cursor-not-allowed"
         >
-          {loading ? 'Loading…' : 'Refresh'}
+          <RotateCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} aria-hidden="true" />
         </button>
       </div>
-      {error && <div className="rounded border border-red-300 bg-red-50 px-2 py-1 text-sm text-red-700">{error}</div>}
-      {loading && items.length === 0 && <p className="text-sm text-neutral-500">loading…</p>}
-      {!loading && !error && items.length === 0 && <p className="text-sm text-neutral-500">No waiting escalations</p>}
-      {items.map((item) => (
-        <EscalationCard key={item.id} item={item} roomId={roomId} onSubmitted={onAnswered} />
-      ))}
+      {items !== null && error && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-control bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+        >
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate" title={error}>
+            Refresh failed - showing the last loaded inbox
+          </span>
+          <button
+            type="button"
+            onClick={retry}
+            className="shrink-0 rounded-control px-1 font-medium underline underline-offset-2 hover:opacity-80"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {body}
     </div>
   )
 }

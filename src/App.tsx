@@ -41,6 +41,8 @@ const GENERAL_ROOM: Room = { id: GENERAL_ROOM_ID, kind: 'general', workspace: ''
 
 const COUNT_POLL_MS = 15000
 
+const ACTIVE_RUN_STATUSES = new Set<string>(['queued', 'running', 'waiting_human'])
+
 const PANEL_TABS: { id: SidePanel; label: string; icon: LucideIcon }[] = [
   { id: 'inbox', label: 'Inbox', icon: Inbox },
   { id: 'actions', label: 'Actions', icon: ListChecks },
@@ -85,6 +87,8 @@ function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [referenceRef, setReferenceRef] = useState<ProvenanceRef | null>(null)
+  const [inboxRefreshKey, setInboxRefreshKey] = useState(0)
+  const [reportedCounts, setReportedCounts] = useState<Partial<Record<SidePanel, number>>>({})
   const loadSeq = useRef(0)
 
   const referenceApi = useMemo(() => ({ open: (ref: ProvenanceRef) => setReferenceRef(ref) }), [])
@@ -92,6 +96,13 @@ function App() {
   const dispatchBanner = useCallback((event: BannerEvent) => {
     setBanner((s) => reduceBanner(s, event))
   }, [])
+
+  const reportCount = useCallback((tab: SidePanel, n: number) => {
+    setReportedCounts((r) => (r[tab] === n ? r : { ...r, [tab]: n }))
+  }, [])
+  const onInboxCount = useCallback((n: number) => reportCount('inbox', n), [reportCount])
+  const onActionsCount = useCallback((n: number) => reportCount('actions', n), [reportCount])
+  const onStatusCount = useCallback((n: number) => reportCount('status', n), [reportCount])
 
   useEffect(() => onUnauthorized(() => setUnauthorized(true)), [])
 
@@ -137,14 +148,20 @@ function App() {
     COUNT_POLL_MS,
     [authVersion, unauthorized],
   )
+  const refreshInboxCount = inboxCount.refresh
+  const refreshActionsCount = actionsCount.refresh
 
-  const counts: Record<SidePanel, number | undefined> = {
+  const polledCounts: Record<SidePanel, number | undefined> = {
     inbox: inboxCount.error || !inboxCount.data ? undefined : (inboxCount.data.escalations ?? []).length,
     actions: actionsCount.error || !actionsCount.data ? undefined : (actionsCount.data.actions ?? []).length,
     status:
       statusCount.error || !statusCount.data
         ? undefined
-        : (statusCount.data.runs ?? []).filter((r) => r.status === 'running' || r.status === 'waiting_human').length,
+        : (statusCount.data.runs ?? []).filter((r) => ACTIVE_RUN_STATUSES.has(r.status)).length,
+  }
+  const counts: Record<SidePanel, number | undefined> = {
+    ...polledCounts,
+    [panelTab]: reportedCounts[panelTab] ?? polledCounts[panelTab],
   }
 
   useEffect(() => {
@@ -198,14 +215,35 @@ function App() {
     setMobileView('panel')
   }
 
+  function actionDecided() {
+    setInboxRefreshKey((k) => k + 1)
+    refreshInboxCount()
+    refreshActionsCount()
+  }
+
   function renderPanel(tab: SidePanel) {
     switch (tab) {
       case 'inbox':
-        return <InboxPanel key={`inbox-${authVersion}`} roomId={selectedRoomId} />
+        return (
+          <InboxPanel
+            key={`inbox-${authVersion}`}
+            roomId={selectedRoomId}
+            refreshKey={inboxRefreshKey}
+            onAnswered={() => refreshActionsCount()}
+            onCount={onInboxCount}
+          />
+        )
       case 'actions':
-        return <ActionQueue key={`actions-${authVersion}`} roomId={selectedRoomId} />
+        return (
+          <ActionQueue
+            key={`actions-${authVersion}`}
+            roomId={selectedRoomId}
+            onDecided={actionDecided}
+            onCount={onActionsCount}
+          />
+        )
       case 'status':
-        return <StatusBoard key={`status-${authVersion}`} />
+        return <StatusBoard key={`status-${authVersion}`} onCount={onStatusCount} />
     }
   }
 
@@ -382,16 +420,11 @@ function App() {
               className="flex h-full w-full flex-col bg-surface shadow-xl md:h-auto md:max-h-[80vh] md:max-w-2xl md:rounded-panel md:border md:border-border"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
-                <Search className="h-4 w-4 text-fg-subtle" strokeWidth={1.75} aria-hidden="true" />
-                <h2 className="flex-1 text-sm font-semibold">Search</h2>
-                <button type="button" onClick={() => setSearchOpen(false)} aria-label="Close search" className={ICON_BUTTON}>
-                  <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto">
-                <SearchPanel roomId={selectedRoomId} roomName={roomLabel(selectedRoom)} />
-              </div>
+              <SearchPanel
+                roomId={selectedRoomId}
+                roomName={roomLabel(selectedRoom)}
+                onClose={() => setSearchOpen(false)}
+              />
             </div>
           </div>
         )}
