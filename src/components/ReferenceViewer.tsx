@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react'
+import { X } from 'lucide-react'
 import { ApiError, getTurn, searchRoom } from '../api/client'
 import type { SearchHit, Turn } from '../api/types'
 import AnswerText from './AnswerText'
+import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
+import ProvenanceBadge from './ProvenanceBadge'
 import type { ProvenanceRef } from './ProvenanceBadge'
+import { voiceMeta } from './TurnView'
 
 type ViewState =
   | { status: 'loading' }
@@ -15,7 +19,8 @@ const FALLBACK_HINT =
 
 function describeError(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 401) return 'unauthorized – open settings and enter the token'
+    if (err.status === 401) return 'Not signed in.'
+    if (err.status === 404) return `Not found (${err.message})`
     return err.message
   }
   if (err instanceof Error) return err.message
@@ -26,6 +31,12 @@ function headerOf(ref: ProvenanceRef): string {
   if (ref.kind === 'artefact') return ref.line !== undefined ? `${ref.path}:${ref.line}` : ref.path
   if (ref.kind === 'journal') return ref.day
   return `turn ${ref.turnId}`
+}
+
+function timeOf(raw: string | null): string {
+  if (!raw) return ''
+  const d = new Date(raw)
+  return Number.isNaN(d.getTime()) ? raw : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
 }
 
 /** Overlay that fetches and shows the turn behind a provenance badge, or search hits for journal and artefact labels. */
@@ -39,6 +50,7 @@ export function ReferenceViewer({
   onClose: () => void
 }) {
   const [state, setState] = useState<ViewState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -62,71 +74,92 @@ export function ReferenceViewer({
     return () => {
       cancelled = true
     }
-  }, [refValue, roomId])
+  }, [refValue, roomId, attempt])
+
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   const isFallback = refValue.kind === 'journal' || refValue.kind === 'artefact'
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-stretch justify-center bg-black/50 lg:items-center lg:p-6"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/50 md:items-center md:p-6"
       role="dialog"
       aria-modal="true"
-      onClick={onClose}
+      aria-label={`Reference ${refValue.label}`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
     >
-      <div
-        className="flex h-full w-full flex-col bg-white shadow-xl lg:h-auto lg:max-h-[85vh] lg:max-w-2xl lg:rounded-lg"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-2 border-b border-neutral-200 px-4 py-2">
-          <div className="min-w-0 flex-1">
-            <h2 className="truncate font-mono text-sm font-semibold">[{refValue.label}]</h2>
-            <p className="truncate text-xs text-neutral-500">{headerOf(refValue)}</p>
-          </div>
+      <div className="flex h-full w-full flex-col bg-surface text-fg shadow-xl md:h-auto md:max-h-[80vh] md:max-w-2xl md:rounded-panel md:border md:border-border">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
+          <ProvenanceBadge refValue={refValue} />
+          <p className="min-w-0 flex-1 truncate font-mono text-xs text-fg-muted">{headerOf(refValue)}</p>
           <button
             type="button"
             onClick={onClose}
-            className="rounded bg-neutral-200 px-3 py-1 text-sm hover:bg-neutral-300"
+            aria-label="Close reference"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg"
           >
-            Close
+            <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-          {isFallback && <p className="mb-2 rounded bg-neutral-100 px-2 py-1 text-xs text-neutral-600">{FALLBACK_HINT}</p>}
-          {state.status === 'loading' && <p className="text-sm text-neutral-500">loading…</p>}
+          {isFallback && (
+            <p className="mb-3 rounded-control bg-surface-muted px-2.5 py-1.5 text-xs text-fg-muted">{FALLBACK_HINT}</p>
+          )}
+          {state.status === 'loading' && <LoadingSkeleton rows={4} />}
           {state.status === 'error' && (
-            <div className="rounded border border-red-300 bg-red-50 px-2 py-1 text-sm text-red-700">{state.message}</div>
+            <ErrorState message={state.message} onRetry={() => setAttempt((a) => a + 1)} />
           )}
-          {state.status === 'turn' && (
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-neutral-600">
-                <span>t{state.turn.id}</span>
-                <span>{state.turn.role}</span>
-                {state.turn.voice && <span>voice {state.turn.voice}</span>}
-                {state.turn.model && <span>model {state.turn.model}</span>}
-                <span>{state.turn.created}</span>
-              </div>
-              <AnswerText text={state.turn.content} />
-            </div>
-          )}
+          {state.status === 'turn' && <TurnBody turn={state.turn} />}
           {state.status === 'hits' && state.hits.length === 0 && (
-            <p className="text-sm text-neutral-500">No matches found.</p>
+            <EmptyState title="No matches found" hint="Try the search in the header with other words." />
           )}
           {state.status === 'hits' && state.hits.length > 0 && (
             <ul className="flex flex-col gap-2">
               {state.hits.map((h) => (
-                <li key={`${h.kind}-${h.id}`} className="rounded border border-neutral-200 px-2 py-1">
-                  <div className="flex flex-wrap gap-x-2 text-xs text-neutral-500">
-                    <span className="font-semibold text-neutral-700">{h.kind}</span>
-                    <span>{h.roomId}</span>
-                    <span>{h.day ? h.day : h.created}</span>
+                <li key={`${h.kind}-${h.id}`} className="rounded-card border border-border px-3 py-2">
+                  <div className="mb-1 flex flex-wrap items-center gap-x-2 text-xs text-fg-subtle">
+                    <span className="rounded-badge bg-surface-muted px-1.5 font-medium text-fg-muted">{h.kind}</span>
+                    <span className="font-mono">{h.roomId}</span>
+                    <span>{h.day ? h.day : timeOf(h.created)}</span>
                   </div>
-                  <div className="whitespace-pre-wrap break-words text-sm">{h.text}</div>
+                  <div className="text-sm leading-relaxed whitespace-pre-wrap break-words">{h.text}</div>
                 </li>
               ))}
             </ul>
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+function TurnBody({ turn }: { turn: Turn }) {
+  const isUser = turn.role === 'user'
+  const meta = voiceMeta(turn.voice)
+  const Icon = meta.Icon
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-subtle">
+        {!isUser && turn.voice && (
+          <span className={`inline-flex items-center gap-1 font-semibold ${meta.text}`}>
+            <Icon className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            {meta.label}
+          </span>
+        )}
+        {isUser && <span className="font-semibold text-fg">Frank</span>}
+        {turn.model && <span>{turn.model}</span>}
+        <span className="font-mono">t{turn.id}</span>
+        <span>{timeOf(turn.created)}</span>
+      </div>
+      <AnswerText text={turn.content} />
     </div>
   )
 }

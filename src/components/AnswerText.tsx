@@ -1,5 +1,6 @@
-import { Fragment } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { Check, Copy } from 'lucide-react'
 import { parseProvenance } from '../lib/provenance'
 import ProvenanceBadge, { provenanceRefFromSegment } from './ProvenanceBadge'
 
@@ -62,24 +63,70 @@ function renderTextSegment(text: string): ReactNode {
   })
 }
 
+// A monospace code block with a language header and a copy button.
+function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current)
+    },
+    [],
+  )
+
+  async function copy() {
+    try {
+      if (typeof navigator === 'undefined') return
+      const clipboard = navigator.clipboard
+      if (!clipboard) return
+      await clipboard.writeText(code)
+      setCopied(true)
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // Clipboard unavailable or denied: nothing to do.
+    }
+  }
+
+  const Icon = copied ? Check : Copy
+  return (
+    <div className="overflow-hidden rounded-control border border-border bg-surface-muted">
+      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-0.5">
+        <span className="font-mono text-[11px] text-fg-subtle">{lang ?? 'code'}</span>
+        <button
+          type="button"
+          onClick={() => void copy()}
+          aria-label={copied ? 'Code copied' : 'Copy code'}
+          title={copied ? 'Copied' : 'Copy'}
+          className={`inline-flex min-h-8 items-center gap-1 rounded-control px-2 text-xs hover:bg-surface hover:text-fg ${
+            copied ? 'text-success' : 'text-fg-muted'
+          }`}
+        >
+          <Icon className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-3 text-xs leading-relaxed text-fg">
+        <code className="font-mono">{code}</code>
+      </pre>
+    </div>
+  )
+}
+
 /** Props of the answer text renderer. */
 export type AnswerTextProps = { text: string }
 
-/** Renders answer text as plain text with preserved line breaks, provenance badges and fenced code blocks. */
+/** Renders answer text with preserved line breaks, provenance badges and fenced code blocks with a copy button. */
 export default function AnswerText({ text }: AnswerTextProps) {
   const segments = splitFences(text)
   return (
-    <div className="flex flex-col gap-2 text-sm">
+    <div className="flex min-w-0 flex-col gap-2 text-sm">
       {segments.map((s, i) =>
         s.kind === 'code' ? (
-          <div key={i} className="overflow-hidden rounded bg-neutral-900 text-neutral-100">
-            {s.lang && <div className="border-b border-neutral-700 px-2 py-0.5 text-[10px] text-neutral-400">{s.lang}</div>}
-            <pre className="overflow-x-auto p-2 text-xs">
-              <code className="font-mono">{s.text}</code>
-            </pre>
-          </div>
+          <CodeBlock key={i} code={s.text} lang={s.lang} />
         ) : (
-          <div key={i} className="whitespace-pre-wrap break-words">
+          <div key={i} className="leading-relaxed whitespace-pre-wrap break-words">
             {renderTextSegment(s.text)}
           </div>
         ),
