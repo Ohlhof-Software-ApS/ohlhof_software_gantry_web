@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { LoaderCircle, MessagesSquare, Send, Square, TriangleAlert, X } from 'lucide-react'
-import { ApiError, getVoices, isUnauthorized, listTurns, postTurn } from '../api/client'
+import { ApiError, getVoices, isUnauthorized, listTurns, onRequestSucceeded, postTurn } from '../api/client'
 import type { Turn, TurnEvent, VoiceState } from '../api/types'
 import { reduceBanner } from '../lib/errorBanner'
 import type { BannerEvent, BannerState } from '../lib/errorBanner'
@@ -228,6 +228,8 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
   const dispatchBanner = useCallback((event: BannerEvent) => {
     setBanner((s) => reduceBanner(s, event))
   }, [])
+
+  useEffect(() => onRequestSucceeded(() => dispatchBanner({ type: 'success' })), [dispatchBanner])
 
   const loadTurns = useCallback(
     async (mode: 'initial' | 'refresh') => {

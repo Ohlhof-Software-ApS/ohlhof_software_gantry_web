@@ -15,6 +15,16 @@ describe('error banner rule', () => {
     expect(reduceBanner({ message: 'boom' }, { type: 'success' })).toBeNull()
   })
 
+  it('clears a banner of one request kind on a success of an unrelated request and shows a newer error', () => {
+    let state: BannerState = reduceBanner(null, { type: 'error', message: 'Rooms could not be loaded: HTTP 503' })
+    expect(state).toEqual({ message: 'Rooms could not be loaded: HTTP 503' })
+    // A count poll (GET /room/inbox) succeeds: the client notifies onRequestSucceeded and App dispatches success.
+    state = reduceBanner(state, { type: 'success' })
+    expect(state).toBeNull()
+    state = reduceBanner(state, { type: 'error', message: 'Message not sent: HTTP 400' })
+    expect(state).toEqual({ message: 'Message not sent: HTTP 400' })
+  })
+
   it('clears on a room switch', () => {
     expect(reduceBanner({ message: 'boom' }, { type: 'roomSwitch', roomId: 'ws-x' })).toBeNull()
   })

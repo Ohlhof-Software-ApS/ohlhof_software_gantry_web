@@ -11,7 +11,16 @@ import {
   X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { ensureRoom, getInbox, getStatus, isUnauthorized, listActions, listRooms, onUnauthorized } from './api/client'
+import {
+  ensureRoom,
+  getInbox,
+  getStatus,
+  isUnauthorized,
+  listActions,
+  listRooms,
+  onRequestSucceeded,
+  onUnauthorized,
+} from './api/client'
 import type { Room } from './api/types'
 import { GENERAL_ROOM_ID } from './api/types'
 import { ActionQueue } from './components/ActionQueue'
@@ -105,6 +114,8 @@ function App() {
   const onStatusCount = useCallback((n: number) => reportCount('status', n), [reportCount])
 
   useEffect(() => onUnauthorized(() => setUnauthorized(true)), [])
+
+  useEffect(() => onRequestSucceeded(() => dispatchBanner({ type: 'success' })), [dispatchBanner])
 
   const loadRooms = useCallback((): Promise<void> => {
     const seq = ++loadSeq.current
