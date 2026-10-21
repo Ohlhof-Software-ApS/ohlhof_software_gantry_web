@@ -1,193 +1,403 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ensureRoom, listRooms } from './api/client'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Activity,
+  Inbox,
+  ListChecks,
+  Menu,
+  MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
+  Search,
+  X,
+} from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { ensureRoom, getInbox, getStatus, isUnauthorized, listActions, listRooms, onUnauthorized } from './api/client'
 import type { Room } from './api/types'
 import { GENERAL_ROOM_ID } from './api/types'
 import { ActionQueue } from './components/ActionQueue'
 import ChatPanel from './components/ChatPanel'
+import ErrorBanner from './components/ErrorBanner'
 import InboxPanel from './components/InboxPanel'
 import { ReferenceContext } from './components/ProvenanceBadge'
 import type { ProvenanceRef } from './components/ProvenanceBadge'
 import ReferenceViewer from './components/ReferenceViewer'
 import RoomSwitcher, { roomLabel } from './components/RoomSwitcher'
 import SearchPanel from './components/SearchPanel'
-import SettingsPanel from './components/SettingsPanel'
+import SignInScreen from './components/SignInScreen'
 import { StatusBoard } from './components/StatusBoard'
+import ThemeToggle from './components/ThemeToggle'
+import { usePolling } from './hooks/usePolling'
+import { reduceBanner } from './lib/errorBanner'
+import type { BannerEvent, BannerState } from './lib/errorBanner'
+import { orderRooms } from './lib/rooms'
 
-/** The side panels of the shell. */
-export type SidePanel = 'inbox' | 'actions' | 'status' | 'search'
+/** The tabs of the right panel. */
+export type SidePanel = 'inbox' | 'actions' | 'status'
 
-/** The view shown on phone width: the chat or one side panel. */
-export type MobileView = 'chat' | SidePanel
+/** The view shown on phone width: the chat or the panel tabs. */
+export type MobileView = 'chat' | 'panel'
 
 const GENERAL_ROOM: Room = { id: GENERAL_ROOM_ID, kind: 'general', workspace: '', created: '' }
 
-const SIDE_TABS: { id: SidePanel; label: string }[] = [
-  { id: 'inbox', label: 'Inbox' },
-  { id: 'actions', label: 'Actions' },
-  { id: 'status', label: 'Status' },
-  { id: 'search', label: 'Search' },
+const COUNT_POLL_MS = 15000
+
+const PANEL_TABS: { id: SidePanel; label: string; icon: LucideIcon }[] = [
+  { id: 'inbox', label: 'Inbox', icon: Inbox },
+  { id: 'actions', label: 'Actions', icon: ListChecks },
+  { id: 'status', label: 'Status', icon: Activity },
 ]
 
-function withGeneral(rooms: Room[]): Room[] {
-  return rooms.some((r) => r.id === GENERAL_ROOM_ID) ? rooms : [GENERAL_ROOM, ...rooms]
-}
+const ICON_BUTTON =
+  'inline-flex h-9 w-9 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg'
 
-function errorMessage(err: unknown): string {
-  const status = (err as { status?: unknown } | null)?.status
-  if (status === 401) return 'unauthorized – open settings and enter the token'
+function messageOf(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
 }
 
-/** The commando room shell: header with room switcher, conversation area and side panels. */
+function CountBadge({ count }: { count: number | undefined }) {
+  const visible = typeof count === 'number' && count > 0
+  const text = visible ? (count > 99 ? '99+' : String(count)) : '0'
+  return (
+    <span
+      aria-hidden={!visible}
+      className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] leading-none font-semibold text-accent-fg tabular-nums ${
+        visible ? '' : 'invisible'
+      }`}
+    >
+      {text}
+    </span>
+  )
+}
+
+/** The commando room shell: header, room sidebar or drawer, conversation, tabbed right panel and sign-in gate. */
 function App() {
   const [rooms, setRooms] = useState<Room[]>([GENERAL_ROOM])
-  const [selectedRoomId, setSelectedRoomId] = useState<string>(GENERAL_ROOM_ID)
   const [roomsLoading, setRoomsLoading] = useState(false)
   const [roomsError, setRoomsError] = useState<string | null>(null)
-  const [sidePanel, setSidePanel] = useState<SidePanel>('inbox')
-  const [mobileView, setMobileView] = useState<MobileView>('chat')
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [selectedRoomId, setSelectedRoomId] = useState<string>(GENERAL_ROOM_ID)
+  const [banner, setBanner] = useState<BannerState>(null)
+  const [unauthorized, setUnauthorized] = useState(false)
   const [authVersion, setAuthVersion] = useState(0)
-  const [reference, setReference] = useState<ProvenanceRef | null>(null)
+  const [panelTab, setPanelTab] = useState<SidePanel>('inbox')
+  const [panelCollapsed, setPanelCollapsed] = useState(false)
+  const [mobileView, setMobileView] = useState<MobileView>('chat')
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [referenceRef, setReferenceRef] = useState<ProvenanceRef | null>(null)
+  const loadSeq = useRef(0)
 
-  const referenceApi = useMemo(() => ({ open: (ref: ProvenanceRef) => setReference(ref) }), [])
+  const referenceApi = useMemo(() => ({ open: (ref: ProvenanceRef) => setReferenceRef(ref) }), [])
 
-  useEffect(() => {
-    let cancelled = false
+  const dispatchBanner = useCallback((event: BannerEvent) => {
+    setBanner((s) => reduceBanner(s, event))
+  }, [])
+
+  useEffect(() => onUnauthorized(() => setUnauthorized(true)), [])
+
+  const loadRooms = useCallback((): Promise<void> => {
+    const seq = ++loadSeq.current
     setRoomsLoading(true)
     setRoomsError(null)
-    listRooms()
+    return listRooms()
       .then((res) => {
-        if (cancelled) return
-        const list = withGeneral(res.rooms ?? [])
+        if (seq !== loadSeq.current) return
+        const list = orderRooms(res.rooms ?? [], GENERAL_ROOM)
         setRooms(list)
         setSelectedRoomId((prev) => (list.some((r) => r.id === prev) ? prev : GENERAL_ROOM_ID))
+        dispatchBanner({ type: 'success' })
       })
       .catch((err: unknown) => {
-        if (cancelled) return
-        setRooms((prev) => withGeneral(prev))
-        setRoomsError(errorMessage(err))
+        if (seq !== loadSeq.current) return
+        const msg = messageOf(err)
+        setRoomsError(msg)
+        if (!isUnauthorized(err)) dispatchBanner({ type: 'error', message: `Rooms could not be loaded: ${msg}` })
       })
       .finally(() => {
-        if (!cancelled) setRoomsLoading(false)
+        if (seq === loadSeq.current) setRoomsLoading(false)
       })
-    return () => {
-      cancelled = true
+  }, [dispatchBanner])
+
+  useEffect(() => {
+    void loadRooms()
+  }, [authVersion, loadRooms])
+
+  const inboxCount = usePolling(
+    () => (unauthorized ? Promise.resolve(null) : getInbox()),
+    COUNT_POLL_MS,
+    [authVersion, unauthorized],
+  )
+  const actionsCount = usePolling(
+    () => (unauthorized ? Promise.resolve(null) : listActions({ status: 'proposed' })),
+    COUNT_POLL_MS,
+    [authVersion, unauthorized],
+  )
+  const statusCount = usePolling(
+    () => (unauthorized ? Promise.resolve(null) : getStatus()),
+    COUNT_POLL_MS,
+    [authVersion, unauthorized],
+  )
+
+  const counts: Record<SidePanel, number | undefined> = {
+    inbox: inboxCount.error || !inboxCount.data ? undefined : (inboxCount.data.escalations ?? []).length,
+    actions: actionsCount.error || !actionsCount.data ? undefined : (actionsCount.data.actions ?? []).length,
+    status:
+      statusCount.error || !statusCount.data
+        ? undefined
+        : (statusCount.data.runs ?? []).filter((r) => r.status === 'running' || r.status === 'waiting_human').length,
+  }
+
+  useEffect(() => {
+    if (unauthorized) return
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSearchOpen(true)
+        setDrawerOpen(false)
+        return
+      }
+      if (e.key === 'Escape') {
+        setSearchOpen(false)
+        setDrawerOpen(false)
+      }
     }
-  }, [authVersion])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [unauthorized])
 
-  function addRoom(name: string) {
-    setRoomsError(null)
-    ensureRoom(name)
-      .then((res) => {
-        const room = res.room
-        setRooms((prev) => withGeneral([...prev.filter((r) => r.id !== room.id), room]))
-        setSelectedRoomId(room.id)
-      })
-      .catch((err: unknown) => setRoomsError(errorMessage(err)))
+  function selectRoom(id: string) {
+    dispatchBanner({ type: 'roomSwitch', roomId: id })
+    setSelectedRoomId(id)
+    setDrawerOpen(false)
+    setSearchOpen(false)
+    setMobileView('chat')
   }
 
-  function chooseSide(panel: SidePanel) {
-    setSidePanel(panel)
-    setMobileView(panel)
+  async function createRoom(name: string): Promise<void> {
+    try {
+      const res = await ensureRoom(name)
+      const room = res.room
+      dispatchBanner({ type: 'success' })
+      await loadRooms()
+      setRooms((prev) => (prev.some((r) => r.id === room.id) ? prev : orderRooms([...prev, room], GENERAL_ROOM)))
+      selectRoom(room.id)
+    } catch (err) {
+      if (!isUnauthorized(err)) dispatchBanner({ type: 'error', message: `Room could not be created: ${messageOf(err)}` })
+      throw err
+    }
   }
 
-  const selectedRoom = rooms.find((r) => r.id === selectedRoomId) ?? GENERAL_ROOM
-  const activeSide: SidePanel = mobileView === 'chat' ? sidePanel : mobileView
+  function signedIn() {
+    setUnauthorized(false)
+    dispatchBanner({ type: 'dismiss' })
+    setAuthVersion((v) => v + 1)
+  }
 
-  function renderSidePanel(panel: SidePanel) {
-    switch (panel) {
+  function choosePanel(tab: SidePanel) {
+    setPanelTab(tab)
+    setMobileView('panel')
+  }
+
+  function renderPanel(tab: SidePanel) {
+    switch (tab) {
       case 'inbox':
         return <InboxPanel key={`inbox-${authVersion}`} roomId={selectedRoomId} />
       case 'actions':
         return <ActionQueue key={`actions-${authVersion}`} roomId={selectedRoomId} />
       case 'status':
         return <StatusBoard key={`status-${authVersion}`} />
-      case 'search':
-        return <SearchPanel roomId={selectedRoomId} roomName={roomLabel(selectedRoom)} />
     }
   }
 
-  const mobileTabs: { id: MobileView; label: string }[] = [{ id: 'chat', label: 'Chat' }, ...SIDE_TABS]
+  if (unauthorized) {
+    return <SignInScreen onSignedIn={signedIn} message="Your session needs the room token." />
+  }
+
+  const selectedRoom = rooms.find((r) => r.id === selectedRoomId) ?? GENERAL_ROOM
+
+  const roomList = (
+    <RoomSwitcher
+      rooms={rooms}
+      selectedId={selectedRoomId}
+      onSelect={selectRoom}
+      onCreate={createRoom}
+      loading={roomsLoading}
+      error={roomsError}
+      onRetry={() => void loadRooms()}
+    />
+  )
 
   return (
     <ReferenceContext.Provider value={referenceApi}>
-      <div className="flex h-dvh flex-col bg-neutral-50 text-neutral-900">
-        <header className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-white px-3 py-2">
-          <h1 className="text-base font-semibold whitespace-nowrap">Gantry room</h1>
-          <div className="min-w-0 flex-1">
-            <RoomSwitcher
-              rooms={rooms}
-              selectedRoomId={selectedRoomId}
-              onSelect={setSelectedRoomId}
-              onAddRoom={addRoom}
-              loading={roomsLoading}
-              error={roomsError}
-            />
-          </div>
+      <div className="flex h-dvh flex-col bg-bg text-fg">
+        <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b border-border bg-surface px-2 md:px-3">
+          <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Open rooms" className={`${ICON_BUTTON} md:hidden`}>
+            <Menu className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <h1 className="text-sm font-semibold whitespace-nowrap">Gantry</h1>
+          <span className="text-fg-subtle" aria-hidden="true">
+            /
+          </span>
+          <span className="min-w-0 flex-1 truncate text-sm text-fg-muted">{roomLabel(selectedRoom)}</span>
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="rounded bg-neutral-200 px-3 py-1 text-sm hover:bg-neutral-300"
+            onClick={() => setSearchOpen(true)}
+            aria-label="Search (Ctrl+K)"
+            title="Search (Ctrl/Cmd+K)"
+            className={ICON_BUTTON}
           >
-            Settings
+            <Search className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <ThemeToggle />
+          <button
+            type="button"
+            onClick={() => setPanelCollapsed((c) => !c)}
+            aria-label={panelCollapsed ? 'Show side panel' : 'Hide side panel'}
+            title={panelCollapsed ? 'Show side panel' : 'Hide side panel'}
+            aria-expanded={!panelCollapsed}
+            className={`${ICON_BUTTON} hidden md:inline-flex`}
+          >
+            {panelCollapsed ? (
+              <PanelRightOpen className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <PanelRightClose className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            )}
           </button>
         </header>
 
+        <ErrorBanner
+          message={banner?.message ?? null}
+          onDismiss={() => dispatchBanner({ type: 'dismiss' })}
+          onRetry={roomsError ? () => void loadRooms() : undefined}
+        />
+
         <div className="flex min-h-0 flex-1">
-          <main className={`${mobileView === 'chat' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 flex-col lg:flex`}>
+          <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-surface md:flex">{roomList}</aside>
+
+          <main
+            className={`${mobileView === 'panel' ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col md:flex`}
+          >
             <ChatPanel key={`${selectedRoomId}-${authVersion}`} roomId={selectedRoomId} />
           </main>
 
-          <aside
-            className={`${mobileView !== 'chat' ? 'flex' : 'hidden'} min-h-0 w-full flex-col border-neutral-200 bg-white lg:flex lg:w-96 lg:border-l`}
+          <section
+            aria-label="Side panel"
+            className={`${mobileView === 'panel' ? 'flex' : 'hidden'} ${
+              panelCollapsed ? 'md:hidden' : 'md:flex'
+            } min-h-0 w-full flex-col bg-surface md:w-96 md:shrink-0 md:border-l md:border-border`}
           >
-            <nav className="hidden border-b border-neutral-200 lg:flex">
-              {SIDE_TABS.map((t) => {
-                const active = t.id === sidePanel
+            <div role="tablist" aria-label="Panels" className="hidden shrink-0 border-b border-border px-1 md:flex">
+              {PANEL_TABS.map((t) => {
+                const active = t.id === panelTab
+                const Icon = t.icon
                 return (
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => chooseSide(t.id)}
-                    className={`flex-1 px-2 py-2 text-sm ${
-                      active ? 'border-b-2 border-neutral-900 font-semibold' : 'text-neutral-600 hover:bg-neutral-100'
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setPanelTab(t.id)}
+                    className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 px-2 py-2.5 text-sm ${
+                      active ? 'border-accent font-medium text-fg' : 'border-transparent text-fg-muted hover:text-fg'
                     }`}
                   >
+                    <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                     {t.label}
+                    <CountBadge count={counts[t.id]} />
                   </button>
                 )
               })}
-            </nav>
-            <div className="min-h-0 flex-1 overflow-y-auto">{renderSidePanel(activeSide)}</div>
-          </aside>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">{renderPanel(panelTab)}</div>
+          </section>
         </div>
 
-        <nav className="flex border-t border-neutral-200 bg-white lg:hidden">
-          {mobileTabs.map((t) => {
-            const active = t.id === mobileView
+        <nav
+          aria-label="Views"
+          className="sticky bottom-0 z-20 flex shrink-0 border-t border-border bg-surface pb-[env(safe-area-inset-bottom)] md:hidden"
+        >
+          <button
+            type="button"
+            onClick={() => setMobileView('chat')}
+            aria-current={mobileView === 'chat' ? 'page' : undefined}
+            className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${
+              mobileView === 'chat' ? 'font-medium text-accent' : 'text-fg-muted'
+            }`}
+          >
+            <MessageSquare className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+            Chat
+          </button>
+          {PANEL_TABS.map((t) => {
+            const active = mobileView === 'panel' && panelTab === t.id
+            const Icon = t.icon
             return (
               <button
                 key={t.id}
                 type="button"
-                onClick={() => (t.id === 'chat' ? setMobileView('chat') : chooseSide(t.id))}
-                className={`flex-1 px-1 py-3 text-xs ${active ? 'font-semibold text-neutral-900' : 'text-neutral-500'}`}
+                onClick={() => choosePanel(t.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${
+                  active ? 'font-medium text-accent' : 'text-fg-muted'
+                }`}
               >
+                <Icon className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
                 {t.label}
+                <span className="absolute top-1 left-1/2 ml-2">
+                  <CountBadge count={counts[t.id]} />
+                </span>
               </button>
             )
           })}
         </nav>
 
-        <SettingsPanel
-          open={settingsOpen}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={() => setAuthVersion((v) => v + 1)}
-        />
+        {drawerOpen && (
+          <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true" aria-label="Rooms">
+            <button
+              type="button"
+              aria-label="Close rooms"
+              onClick={() => setDrawerOpen(false)}
+              className="absolute inset-0 h-full w-full bg-black/40"
+            />
+            <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-border bg-surface shadow-xl">
+              <div className="flex h-12 items-center justify-between border-b border-border px-2">
+                <span className="px-1 text-sm font-semibold">Gantry</span>
+                <button type="button" onClick={() => setDrawerOpen(false)} aria-label="Close" className={ICON_BUTTON}>
+                  <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </div>
+              {roomList}
+            </div>
+          </div>
+        )}
 
-        {reference && (
-          <ReferenceViewer refValue={reference} roomId={selectedRoomId} onClose={() => setReference(null)} />
+        {searchOpen && (
+          <div
+            className="fixed inset-0 z-40 flex items-stretch justify-center bg-black/40 md:items-start md:p-6 md:pt-[10vh]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Search"
+            onClick={() => setSearchOpen(false)}
+          >
+            <div
+              className="flex h-full w-full flex-col bg-surface shadow-xl md:h-auto md:max-h-[80vh] md:max-w-2xl md:rounded-panel md:border md:border-border"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3">
+                <Search className="h-4 w-4 text-fg-subtle" strokeWidth={1.75} aria-hidden="true" />
+                <h2 className="flex-1 text-sm font-semibold">Search</h2>
+                <button type="button" onClick={() => setSearchOpen(false)} aria-label="Close search" className={ICON_BUTTON}>
+                  <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <SearchPanel roomId={selectedRoomId} roomName={roomLabel(selectedRoom)} />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {referenceRef && (
+          <ReferenceViewer refValue={referenceRef} roomId={selectedRoomId} onClose={() => setReferenceRef(null)} />
         )}
       </div>
     </ReferenceContext.Provider>
