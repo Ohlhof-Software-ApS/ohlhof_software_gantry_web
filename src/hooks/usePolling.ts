@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { ApiError } from '../api/client'
 
 /** The state a polling hook exposes: latest data, last error, in-flight flag and a manual refresh. */
 export interface PollingState<T> {
+  /** The latest loaded data. */
   data: T | undefined
+  /** The last error as a message, null after a successful load. */
   error: string | null
+  /** The last error as ApiError (status kept), null when the last error was not an ApiError or the last load succeeded. */
+  apiError: ApiError | null
+  /** True while a load is in flight. */
   loading: boolean
+  /** Triggers a load now (ignored while one is in flight). */
   refresh: () => void
 }
 
@@ -23,6 +30,7 @@ export function usePolling<T>(
   const tickRef = useRef<() => void>(() => {})
   const [data, setData] = useState<T | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
+  const [apiError, setApiError] = useState<ApiError | null>(null)
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
@@ -42,9 +50,12 @@ export function usePolling<T>(
           if (!alive) return
           setData(res)
           setError(null)
+          setApiError(null)
         })
         .catch((e: unknown) => {
-          if (alive) setError(messageOf(e))
+          if (!alive) return
+          setError(messageOf(e))
+          setApiError(e instanceof ApiError ? e : null)
         })
         .finally(() => {
           busy = false
@@ -63,7 +74,7 @@ export function usePolling<T>(
 
   const refresh = useCallback(() => tickRef.current(), [])
 
-  return { data, error, loading, refresh }
+  return { data, error, apiError, loading, refresh }
 }
 
 export default usePolling

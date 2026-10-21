@@ -7,13 +7,17 @@ import {
   buildUrl,
   getToken,
   getTurn,
+  isUnauthorized,
   listRooms,
   listTurns,
+  onRequestSucceeded,
+  onUnauthorized,
   postTurn,
   rejectAction,
   searchRoom,
   setToken,
 } from './client'
+import type { SseFrame } from './sse'
 import type { TurnEvent } from './types'
 
 function memoryStorage() {
@@ -44,7 +48,7 @@ let storage = memoryStorage()
 
 beforeEach(() => {
   storage = memoryStorage()
-  vi.stubGlobal('localStorage', storage)
+  vi.stubGlobal('sessionStorage', storage)
 })
 
 afterEach(() => {
@@ -121,9 +125,69 @@ describe('API client auth', () => {
     expect(getToken()).toBeNull()
   })
 
-  it('returns null when localStorage is missing', () => {
-    vi.stubGlobal('localStorage', undefined)
+  it('round-trips the trimmed token through sessionStorage', () => {
+    setToken('  abc ')
+    expect(storage.map.get(TOKEN_STORAGE_KEY)).toBe('abc')
+    expect(getToken()).toBe('abc')
+    setToken('   ')
+    expect(storage.map.has(TOKEN_STORAGE_KEY)).toBe(false)
+    setToken('abc')
+    setToken(null)
+    expect(storage.map.has(TOKEN_STORAGE_KEY)).toBe(false)
     expect(getToken()).toBeNull()
+  })
+
+  it('returns null when sessionStorage is missing', () => {
+    vi.stubGlobal('sessionStorage', undefined)
+    expect(getToken()).toBeNull()
+  })
+
+  it('removes the legacy localStorage token once and never returns it', async () => {
+    vi.resetModules()
+    const legacy = memoryStorage()
+    legacy.map.set(TOKEN_STORAGE_KEY, 'old-token')
+    vi.stubGlobal('localStorage', legacy)
+    const mod = await import('./client')
+    expect(mod.getToken()).toBeNull()
+    expect(legacy.map.has(TOKEN_STORAGE_KEY)).toBe(false)
+    legacy.map.set(TOKEN_STORAGE_KEY, 'again')
+    expect(mod.getToken()).toBeNull()
+    expect(legacy.map.get(TOKEN_STORAGE_KEY)).toBe('again')
+  })
+})
+
+describe('API client signals', () => {
+  it('notifies unauthorized listeners on a 401 and throws ApiError', async () => {
+    stubFetch(() => jsonResponse({ error: 'unauthorized' }, 401))
+    const listener = vi.fn()
+    const off = onUnauthorized(listener)
+    let caught: unknown
+    try {
+      await listRooms()
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(ApiError)
+    expect((caught as ApiError).status).toBe(401)
+    expect(isUnauthorized(caught)).toBe(true)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    off()
+    await listRooms().catch(() => undefined)
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('notifies success listeners on ok responses', async () => {
+    stubFetch(() => jsonResponse({ rooms: [] }))
+    const listener = vi.fn()
+    const off = onRequestSucceeded(listener)
+    await listRooms()
+    expect(listener).toHaveBeenCalledTimes(1)
+    off()
+    await listRooms()
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(isUnauthorized(new ApiError(500, 'x', null))).toBe(false)
+    expect(isUnauthorized(new Error('x'))).toBe(false)
   })
 })
 
@@ -190,6 +254,28 @@ describe('postTurn streaming', () => {
     expect(events[2].data).toEqual(done)
   })
 
+  it('reports invalid frames to onProblem instead of dropping them', async () => {
+    const streamText =
+      `event: started\ndata: ${JSON.stringify(started)}\n\n` +
+      `event: answer\ndata: {not json\n\n` +
+      `event: done\ndata: ${JSON.stringify(done)}\n\n`
+    stubFetch(() => new Response(streamText, { status: 200, headers: { 'content-type': 'text/event-stream' } }))
+    const events: TurnEvent[] = []
+    const problems: { problem: string; frame: SseFrame }[] = []
+    await postTurn(
+      'general',
+      'hi',
+      'lead',
+      (e) => events.push(e),
+      undefined,
+      (problem, frame) => problems.push({ problem, frame }),
+    )
+    expect(problems).toHaveLength(1)
+    expect(problems[0].problem.length).toBeGreaterThan(0)
+    expect(problems[0].frame.event).toBe('answer')
+    expect(events.map((e) => e.type)).toEqual(['started', 'done'])
+  })
+
   it('throws ApiError before any event on a JSON error', async () => {
     stubFetch(() => jsonResponse({ error: 'unknown voice "x"' }, 400))
     const onEvent = vi.fn()
@@ -202,5 +288,14 @@ describe('postTurn streaming', () => {
     expect(caught).toBeInstanceOf(ApiError)
     expect((caught as ApiError).status).toBe(400)
     expect(onEvent).not.toHaveBeenCalled()
+  })
+
+  it('notifies unauthorized listeners when a turn is rejected with 401', async () => {
+    stubFetch(() => jsonResponse({ error: 'unauthorized' }, 401))
+    const listener = vi.fn()
+    const off = onUnauthorized(listener)
+    await postTurn('general', 'hi', 'lead', () => undefined).catch(() => undefined)
+    off()
+    expect(listener).toHaveBeenCalledTimes(1)
   })
 })

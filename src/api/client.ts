@@ -1,5 +1,5 @@
 import { createSseParser } from './sse'
-import type { TurnEventResult } from './sse'
+import type { SseFrame, TurnEventResult } from './sse'
 import type {
   ActionResponse,
   ActionsResponse,
@@ -18,13 +18,28 @@ import type {
   VoicesResponse,
 } from './types'
 
-/** The single localStorage key holding the optional bearer token. */
+/** The single sessionStorage key holding the bearer token (kept for this browser session only). */
 export const TOKEN_STORAGE_KEY = 'gantry.room.token'
 
-/** Reads the stored bearer token; null when storage is missing, throws or holds a blank value. */
-export function getToken(): string | null {
+let legacyRemoved = false
+
+// Removes a token left in localStorage by older builds; the value is never read.
+function removeLegacyToken(): void {
   try {
-    const storage = globalThis.localStorage
+    globalThis.localStorage?.removeItem(TOKEN_STORAGE_KEY)
+  } catch {
+    // Storage unavailable: nothing to remove.
+  }
+}
+
+/** Reads the bearer token from sessionStorage; null when storage is missing, throws or holds a blank value. */
+export function getToken(): string | null {
+  if (!legacyRemoved) {
+    legacyRemoved = true
+    removeLegacyToken()
+  }
+  try {
+    const storage = globalThis.sessionStorage
     if (!storage) return null
     const value = storage.getItem(TOKEN_STORAGE_KEY)
     if (value === null || value.trim() === '') return null
@@ -34,10 +49,10 @@ export function getToken(): string | null {
   }
 }
 
-/** Stores the trimmed bearer token, or removes it for null or a blank value. */
+/** Stores the trimmed bearer token in sessionStorage, or removes it for null or a blank value; never throws. */
 export function setToken(token: string | null): void {
   try {
-    const storage = globalThis.localStorage
+    const storage = globalThis.sessionStorage
     if (!storage) return
     const value = (token ?? '').trim()
     if (value === '') storage.removeItem(TOKEN_STORAGE_KEY)
@@ -60,6 +75,40 @@ export class ApiError extends Error {
     this.name = 'ApiError'
     this.status = status
     this.body = body
+  }
+}
+
+/** True for an `ApiError` with status 401. */
+export function isUnauthorized(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401
+}
+
+const unauthorizedListeners = new Set<() => void>()
+const successListeners = new Set<() => void>()
+
+function notify(listeners: Set<() => void>): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener()
+    } catch {
+      // Listener failures never break a request.
+    }
+  }
+}
+
+/** Registers a listener called on every 401 response; returns the unsubscribe function. */
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener)
+  return () => {
+    unauthorizedListeners.delete(listener)
+  }
+}
+
+/** Registers a listener called after every ok response; returns the unsubscribe function. */
+export function onRequestSucceeded(listener: () => void): () => void {
+  successListeners.add(listener)
+  return () => {
+    successListeners.delete(listener)
   }
 }
 
@@ -113,6 +162,17 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, message, parsed)
 }
 
+// Notifies the success listeners for an ok response; otherwise notifies on 401 and throws the ApiError.
+async function checkResponse(res: Response): Promise<void> {
+  if (res.ok) {
+    notify(successListeners)
+    return
+  }
+  const err = await toApiError(res)
+  if (err.status === 401) notify(unauthorizedListeners)
+  throw err
+}
+
 function init(method: string, body: unknown, signal?: AbortSignal): RequestInit {
   return {
     method,
@@ -129,7 +189,7 @@ async function request<T>(
   opts?: { query?: Record<string, QueryValue>; body?: unknown },
 ): Promise<T> {
   const res = await fetch(buildUrl(path, opts?.query), init(method, opts?.body))
-  if (!res.ok) throw await toApiError(res)
+  await checkResponse(res)
   return (await res.json()) as T
 }
 
@@ -205,21 +265,23 @@ export function rejectAction(id: number | string): Promise<ActionResponse> {
   return request<ActionResponse>('POST', `/actions/${seg(id)}/reject`)
 }
 
-/** POST /room/rooms/`roomId`/turns: streams the SSE phase events of one turn to `onEvent` in order. */
+/** POST /room/rooms/`roomId`/turns: streams typed SSE events to `onEvent` in order (error and done included) and every unparsable frame to `onProblem`. */
 export async function postTurn(
   roomId: string,
   prompt: string,
   voice: string,
   onEvent: (e: TurnEvent) => void,
   signal?: AbortSignal,
+  onProblem?: (problem: string, frame: SseFrame) => void,
 ): Promise<void> {
   const res = await fetch(buildUrl(`/rooms/${seg(roomId)}/turns`), init('POST', { prompt, voice }, signal))
-  if (!res.ok) throw await toApiError(res)
+  await checkResponse(res)
   if (!res.body) return
   const parser = createSseParser()
   const deliver = (results: TurnEventResult[]): void => {
     for (const r of results) {
       if (r.ok) onEvent(r.event)
+      else onProblem?.(r.problem, r.frame)
     }
   }
   const reader = res.body.getReader()
