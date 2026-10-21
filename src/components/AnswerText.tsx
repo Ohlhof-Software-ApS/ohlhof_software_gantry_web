@@ -1,4 +1,7 @@
+import { Fragment } from 'react'
 import type { ReactNode } from 'react'
+import { parseProvenance } from '../lib/provenance'
+import ProvenanceBadge, { provenanceRefFromSegment } from './ProvenanceBadge'
 
 /** One piece of answer text: plain text or a fenced code block. */
 export type AnswerSegment = { kind: 'text' | 'code'; text: string; lang?: string }
@@ -48,16 +51,21 @@ export function splitFences(text: string): AnswerSegment[] {
   return out
 }
 
-// Seam for WP 6: this function will turn provenance labels such as [verbatim t143],
-// [condensed t87], [journal 2026-10-19] and [artefact path:line] into clickable badges.
+// Turns provenance labels such as [verbatim t143], [condensed t87], [journal 2026-10-19]
+// and [artefact path:line] into clickable badges; everything else stays plain text.
 function renderTextSegment(text: string): ReactNode {
-  return text
+  return parseProvenance(text).map((seg, i) => {
+    if (seg.type === 'text') return <Fragment key={i}>{seg.text}</Fragment>
+    const ref = provenanceRefFromSegment(seg)
+    if (!ref) return <Fragment key={i}>{seg.label.raw}</Fragment>
+    return <ProvenanceBadge key={i} refValue={ref} />
+  })
 }
 
 /** Props of the answer text renderer. */
 export type AnswerTextProps = { text: string }
 
-/** Renders answer text as plain text with preserved line breaks plus fenced code blocks. */
+/** Renders answer text as plain text with preserved line breaks, provenance badges and fenced code blocks. */
 export default function AnswerText({ text }: AnswerTextProps) {
   const segments = splitFences(text)
   return (

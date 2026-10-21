@@ -1,9 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ensureRoom, listRooms } from './api/client'
 import type { Room } from './api/types'
 import { GENERAL_ROOM_ID } from './api/types'
 import ChatPanel from './components/ChatPanel'
+import { ReferenceContext } from './components/ProvenanceBadge'
+import type { ProvenanceRef } from './components/ProvenanceBadge'
+import ReferenceViewer from './components/ReferenceViewer'
 import RoomSwitcher, { roomLabel } from './components/RoomSwitcher'
+import SearchPanel from './components/SearchPanel'
 import SettingsPanel from './components/SettingsPanel'
 
 /** The side panels of the shell. */
@@ -42,6 +46,9 @@ function App() {
   const [mobileView, setMobileView] = useState<MobileView>('chat')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [authVersion, setAuthVersion] = useState(0)
+  const [reference, setReference] = useState<ProvenanceRef | null>(null)
+
+  const referenceApi = useMemo(() => ({ open: (ref: ProvenanceRef) => setReference(ref) }), [])
 
   useEffect(() => {
     let cancelled = false
@@ -104,89 +111,92 @@ function App() {
           <div className="p-4 text-sm text-neutral-500">Status</div>
         )
       case 'search':
-        return (
-          /* SLOT search (WP 6: SearchPanel roomId={selectedRoomId}) */
-          <div className="p-4 text-sm text-neutral-500">Search in {roomLabel(selectedRoom)}</div>
-        )
+        return <SearchPanel roomId={selectedRoomId} roomName={roomLabel(selectedRoom)} />
     }
   }
 
   const mobileTabs: { id: MobileView; label: string }[] = [{ id: 'chat', label: 'Chat' }, ...SIDE_TABS]
 
   return (
-    <div className="flex h-dvh flex-col bg-neutral-50 text-neutral-900">
-      <header className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-white px-3 py-2">
-        <h1 className="text-base font-semibold whitespace-nowrap">Gantry room</h1>
-        <div className="min-w-0 flex-1">
-          <RoomSwitcher
-            rooms={rooms}
-            selectedRoomId={selectedRoomId}
-            onSelect={setSelectedRoomId}
-            onAddRoom={addRoom}
-            loading={roomsLoading}
-            error={roomsError}
-          />
+    <ReferenceContext.Provider value={referenceApi}>
+      <div className="flex h-dvh flex-col bg-neutral-50 text-neutral-900">
+        <header className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-white px-3 py-2">
+          <h1 className="text-base font-semibold whitespace-nowrap">Gantry room</h1>
+          <div className="min-w-0 flex-1">
+            <RoomSwitcher
+              rooms={rooms}
+              selectedRoomId={selectedRoomId}
+              onSelect={setSelectedRoomId}
+              onAddRoom={addRoom}
+              loading={roomsLoading}
+              error={roomsError}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="rounded bg-neutral-200 px-3 py-1 text-sm hover:bg-neutral-300"
+          >
+            Settings
+          </button>
+        </header>
+
+        <div className="flex min-h-0 flex-1">
+          <main className={`${mobileView === 'chat' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 flex-col lg:flex`}>
+            <ChatPanel key={`${selectedRoomId}-${authVersion}`} roomId={selectedRoomId} />
+          </main>
+
+          <aside
+            className={`${mobileView !== 'chat' ? 'flex' : 'hidden'} min-h-0 w-full flex-col border-neutral-200 bg-white lg:flex lg:w-96 lg:border-l`}
+          >
+            <nav className="hidden border-b border-neutral-200 lg:flex">
+              {SIDE_TABS.map((t) => {
+                const active = t.id === sidePanel
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => chooseSide(t.id)}
+                    className={`flex-1 px-2 py-2 text-sm ${
+                      active ? 'border-b-2 border-neutral-900 font-semibold' : 'text-neutral-600 hover:bg-neutral-100'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                )
+              })}
+            </nav>
+            <div className="min-h-0 flex-1 overflow-y-auto">{renderSidePanel(activeSide)}</div>
+          </aside>
         </div>
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          className="rounded bg-neutral-200 px-3 py-1 text-sm hover:bg-neutral-300"
-        >
-          Settings
-        </button>
-      </header>
 
-      <div className="flex min-h-0 flex-1">
-        <main className={`${mobileView === 'chat' ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-1 flex-col lg:flex`}>
-          <ChatPanel key={`${selectedRoomId}-${authVersion}`} roomId={selectedRoomId} />
-        </main>
+        <nav className="flex border-t border-neutral-200 bg-white lg:hidden">
+          {mobileTabs.map((t) => {
+            const active = t.id === mobileView
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => (t.id === 'chat' ? setMobileView('chat') : chooseSide(t.id))}
+                className={`flex-1 px-1 py-3 text-xs ${active ? 'font-semibold text-neutral-900' : 'text-neutral-500'}`}
+              >
+                {t.label}
+              </button>
+            )
+          })}
+        </nav>
 
-        <aside
-          className={`${mobileView !== 'chat' ? 'flex' : 'hidden'} min-h-0 w-full flex-col border-neutral-200 bg-white lg:flex lg:w-96 lg:border-l`}
-        >
-          <nav className="hidden border-b border-neutral-200 lg:flex">
-            {SIDE_TABS.map((t) => {
-              const active = t.id === sidePanel
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => chooseSide(t.id)}
-                  className={`flex-1 px-2 py-2 text-sm ${
-                    active ? 'border-b-2 border-neutral-900 font-semibold' : 'text-neutral-600 hover:bg-neutral-100'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              )
-            })}
-          </nav>
-          <div className="min-h-0 flex-1 overflow-y-auto">{renderSidePanel(activeSide)}</div>
-        </aside>
+        <SettingsPanel
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={() => setAuthVersion((v) => v + 1)}
+        />
+
+        {reference && (
+          <ReferenceViewer refValue={reference} roomId={selectedRoomId} onClose={() => setReference(null)} />
+        )}
       </div>
-
-      <nav className="flex border-t border-neutral-200 bg-white lg:hidden">
-        {mobileTabs.map((t) => {
-          const active = t.id === mobileView
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => (t.id === 'chat' ? setMobileView('chat') : chooseSide(t.id))}
-              className={`flex-1 px-1 py-3 text-xs ${active ? 'font-semibold text-neutral-900' : 'text-neutral-500'}`}
-            >
-              {t.label}
-            </button>
-          )
-        })}
-      </nav>
-
-      <SettingsPanel
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        onSaved={() => setAuthVersion((v) => v + 1)}
-      />
-    </div>
+    </ReferenceContext.Provider>
   )
 }
 
