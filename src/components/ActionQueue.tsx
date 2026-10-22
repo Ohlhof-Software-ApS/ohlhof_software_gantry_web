@@ -5,6 +5,7 @@ import type { RoomAction } from '../api/types'
 import { usePolling } from '../hooks/usePolling'
 import {
   allowedButtons,
+  approveCallFor,
   commandLineOf,
   diffLineClass,
   displayState,
@@ -159,9 +160,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
       const res =
         kind === 'reject'
           ? await rejectAction(action.id)
-          : kind === 'confirm'
-            ? await approveAction(action.id, { confirm: true })
-            : await approveAction(action.id)
+          : await approveAction(action.id, approveCallFor(action, kind))
       if (res.action) setOverrides((o) => ({ ...o, [action.id]: res.action }))
     } catch (err) {
       if (!isUnauthorized(err)) setCardErrors((e) => ({ ...e, [action.id]: messageOf(err) }))

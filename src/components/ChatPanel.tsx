@@ -4,14 +4,15 @@ import { ImagePlus, LoaderCircle, MessagesSquare, Send, Square, TriangleAlert, X
 import {
   ApiError,
   MAX_IMAGES_PER_TURN,
-  checkImage,
   getVoices,
   isUnauthorized,
   listTurns,
   onRequestSucceeded,
   postTurn,
 } from '../api/client'
-import type { Turn, TurnEvent, TurnImageInput, VoiceState } from '../api/types'
+import type { Turn, TurnEvent, VoiceState } from '../api/types'
+import { addImages, base64FromDataUrl, imagesAfterStreamStart, imagesForPost } from '../lib/composerImages'
+import type { ComposerImage } from '../lib/composerImages'
 import { reduceBanner } from '../lib/errorBanner'
 import type { BannerEvent, BannerState } from '../lib/errorBanner'
 import AnswerText from './AnswerText'
@@ -43,8 +44,6 @@ type PendingCard = {
   finished: boolean
   stopped: boolean
 }
-
-type PendingImage = { id: number; mimeType: string; base64: string; name: string; previewUrl: string }
 
 function describeError(err: unknown): string {
   if (err instanceof ApiError) {
@@ -236,7 +235,7 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
   const [streaming, setStreaming] = useState(false)
   const [card, setCard] = useState<PendingCard | null>(null)
   const [banner, setBanner] = useState<BannerState>(null)
-  const [images, setImages] = useState<PendingImage[]>([])
+  const [images, setImages] = useState<ComposerImage[]>([])
   const [imageNote, setImageNote] = useState<string | null>(null)
 
   const streamingRef = useRef(false)
@@ -247,7 +246,7 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
   const nearBottomRef = useRef(true)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const imagesRef = useRef<PendingImage[]>([])
+  const imagesRef = useRef<ComposerImage[]>([])
   const imageSeq = useRef(0)
 
   useEffect(() => {
@@ -345,39 +344,34 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
 
   async function addFiles(files: File[]) {
     if (files.length === 0) return
-    const refusals: string[] = []
-    const accepted: File[] = []
-    let slots = MAX_IMAGES_PER_TURN - imagesRef.current.length
-    for (const f of files) {
-      const name = f.name || 'image'
-      const reason = checkImage(f.type, f.size)
-      if (reason) {
-        refusals.push(`${name}: ${reason}`)
-        continue
-      }
-      if (slots <= 0) {
-        refusals.push(`${name}: at most ${MAX_IMAGES_PER_TURN} images per turn`)
-        continue
-      }
-      slots--
-      accepted.push(f)
-    }
-    const read: PendingImage[] = []
-    for (const f of accepted) {
+    const candidates: ComposerImage[] = files.map((f) => ({
+      id: ++imageSeq.current,
+      name: f.name || 'image',
+      mimeType: f.type,
+      size: f.size,
+      base64: '',
+      previewUrl: '',
+    }))
+    const picked = addImages(imagesRef.current, candidates)
+    const refusals = [...picked.rejected]
+    const acceptedIds = new Set(picked.images.map((i) => i.id))
+    const read: ComposerImage[] = []
+    for (let i = 0; i < files.length; i++) {
+      const candidate = candidates[i]
+      if (!acceptedIds.has(candidate.id)) continue
       try {
-        const url = await readAsDataUrl(f)
-        const comma = url.indexOf(',')
-        const base64 = comma >= 0 ? url.slice(comma + 1) : ''
+        const url = await readAsDataUrl(files[i])
+        const base64 = base64FromDataUrl(url)
         if (!base64) {
-          refusals.push(`${f.name || 'image'}: could not be read`)
+          refusals.push(`${candidate.name}: could not be read`)
           continue
         }
-        read.push({ id: ++imageSeq.current, mimeType: f.type, base64, name: f.name || 'image', previewUrl: url })
+        read.push({ ...candidate, base64, previewUrl: url })
       } catch (err) {
-        refusals.push(`${f.name || 'image'}: ${describeError(err)}`)
+        refusals.push(`${candidate.name}: ${describeError(err)}`)
       }
     }
-    if (read.length > 0) setImages((prev) => [...prev, ...read].slice(0, MAX_IMAGES_PER_TURN))
+    if (read.length > 0) setImages((prev) => addImages(prev, read).images)
     setImageNote(refusals.length > 0 ? `Not attached: ${refusals.join('; ')}` : null)
   }
 
@@ -401,7 +395,8 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
   async function send(prompt: string, voiceId: string) {
     const text = prompt.trim()
     if (!text || streamingRef.current) return
-    const outgoing: TurnImageInput[] = images.map(({ mimeType, base64 }) => ({ mimeType, base64 }))
+    const sent = images
+    const outgoing = imagesForPost(sent)
     streamingRef.current = true
     nearBottomRef.current = true
     setStreaming(true)
@@ -429,8 +424,8 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
       if (!started) {
         started = true
         dispatchBanner({ type: 'success' })
-        if (outgoing.length > 0) {
-          setImages([])
+        if (sent.length > 0) {
+          setImages((prev) => imagesAfterStreamStart(prev, sent))
           setImageNote(null)
         }
       }
@@ -442,15 +437,7 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
     }
 
     try {
-      await postTurn(
-        roomId,
-        text,
-        voiceId,
-        onEvent,
-        controller.signal,
-        onProblem,
-        outgoing.length > 0 ? outgoing : undefined,
-      )
+      await postTurn(roomId, text, voiceId, onEvent, controller.signal, onProblem, outgoing)
     } catch (err) {
       if (abortRef.current !== controller) return
       if (controller.signal.aborted) {

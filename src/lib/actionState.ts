@@ -124,3 +124,9 @@ export function diffLineClass(line: string): 'add' | 'del' | 'hunk' | 'ctx' {
   if (line.startsWith('-')) return 'del'
   return 'ctx'
 }
+
+/** The approve body of a button press: `{confirm: true}` for the confirm button on a dangerous proposed action, undefined for a plain approve and every other case. */
+export function approveCallFor(a: ActionLike, button: ActionButton): { confirm: true } | undefined {
+  if (button !== 'confirm') return undefined
+  return allowedButtons(a).includes('confirm') ? { confirm: true } : undefined
+}

@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { approveAction } from '../api/client'
 import {
   allowedButtons,
+  approveCallFor,
   commandLineOf,
   diffLineClass,
   displayState,
@@ -49,6 +51,50 @@ describe('action buttons', () => {
   it('offers approve and reject for a non-dangerous write_file', () => {
     const a = make({ kind: 'write_file', params: { path: '/c/tmp/a.txt', content: 'x', diff: '', newFile: true } })
     expect(allowedButtons(a)).toEqual(['approve', 'reject'])
+  })
+})
+
+describe('approve body routing', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('a dangerous command offers only confirm and yields the confirm body', () => {
+    const a = make({ kind: 'command', dangerous: true, params: { command: 'git push', cwd: '/srv' } })
+    expect(allowedButtons(a)).not.toContain('approve')
+    expect(allowedButtons(a)).toContain('confirm')
+    expect(approveCallFor(a, 'confirm')).toEqual({ confirm: true })
+    const inParams = make({ kind: 'command', params: { command: 'sudo ls', dangerous: '1' } })
+    expect(approveCallFor(inParams, 'confirm')).toEqual({ confirm: true })
+  })
+
+  it('a non-dangerous command and a write_file yield no body', () => {
+    const cmd = make({ kind: 'command', params: { command: 'echo hi', cwd: '/srv' } })
+    expect(approveCallFor(cmd, 'approve')).toBeUndefined()
+    expect(approveCallFor(cmd, 'confirm')).toBeUndefined()
+    const write = make({ kind: 'write_file', params: { path: '/c/tmp/a.txt', content: 'x', newFile: true } })
+    expect(approveCallFor(write, 'approve')).toBeUndefined()
+    expect(approveCallFor(write, 'confirm')).toBeUndefined()
+  })
+
+  it('yields no body for reject or a non-proposed dangerous action', () => {
+    const a = make({ kind: 'command', dangerous: true, params: { command: 'git push' } })
+    expect(approveCallFor(a, 'reject')).toBeUndefined()
+    expect(approveCallFor({ ...a, status: 'executed', exitCode: 0 }, 'confirm')).toBeUndefined()
+  })
+
+  it('posts the confirm body only for the confirm button on a dangerous command', async () => {
+    const fn = vi.fn(async () => new Response(JSON.stringify({ action: { id: 1 } }), { status: 200 }))
+    vi.stubGlobal('fetch', fn)
+    const dangerous = make({ kind: 'command', dangerous: true, params: { command: 'git push' } })
+    const plain = make({ kind: 'command', params: { command: 'echo hi' } })
+    await approveAction(7, approveCallFor(dangerous, 'confirm'))
+    await approveAction(8, approveCallFor(plain, 'approve'))
+    const calls = fn.mock.calls as unknown as [string, RequestInit][]
+    expect(calls[0][0]).toBe('/room/actions/7/approve')
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ confirm: true })
+    expect(calls[1][0]).toBe('/room/actions/8/approve')
+    expect(calls[1][1].body).toBeUndefined()
   })
 })
 
