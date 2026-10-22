@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
-import { LoaderCircle, MessagesSquare, Send, Square, TriangleAlert, X } from 'lucide-react'
-import { ApiError, getVoices, isUnauthorized, listTurns, onRequestSucceeded, postTurn } from '../api/client'
-import type { Turn, TurnEvent, VoiceState } from '../api/types'
+import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
+import { ImagePlus, LoaderCircle, MessagesSquare, Send, Square, TriangleAlert, X } from 'lucide-react'
+import {
+  ApiError,
+  MAX_IMAGES_PER_TURN,
+  checkImage,
+  getVoices,
+  isUnauthorized,
+  listTurns,
+  onRequestSucceeded,
+  postTurn,
+} from '../api/client'
+import type { Turn, TurnEvent, TurnImageInput, VoiceState } from '../api/types'
 import { reduceBanner } from '../lib/errorBanner'
 import type { BannerEvent, BannerState } from '../lib/errorBanner'
 import AnswerText from './AnswerText'
@@ -35,6 +44,8 @@ type PendingCard = {
   stopped: boolean
 }
 
+type PendingImage = { id: number; mimeType: string; base64: string; name: string; previewUrl: string }
+
 function describeError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 503) return `Room store unavailable (${err.message})`
@@ -42,6 +53,15 @@ function describeError(err: unknown): string {
   }
   if (err instanceof Error) return err.message
   return String(err)
+}
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
+    reader.onerror = () => reject(reader.error ?? new Error('could not read the file'))
+    reader.readAsDataURL(file)
+  })
 }
 
 function applyEvent(c: PendingCard, e: TurnEvent): PendingCard {
@@ -204,7 +224,7 @@ function PendingAnswerCard({ card, onDismiss }: { card: PendingCard; onDismiss: 
 /** Props of the chat panel. */
 export type ChatPanelProps = { roomId: string }
 
-/** The conversation of one room: voice cards, a streamed pending answer card and the sticky composer with the voice selector. */
+/** The conversation of one room: voice cards, a streamed pending answer card and the sticky composer with the voice selector and image attach. */
 export default function ChatPanel({ roomId }: ChatPanelProps) {
   const [turns, setTurns] = useState<Turn[]>([])
   const [turnsLoading, setTurnsLoading] = useState(false)
@@ -216,6 +236,8 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
   const [streaming, setStreaming] = useState(false)
   const [card, setCard] = useState<PendingCard | null>(null)
   const [banner, setBanner] = useState<BannerState>(null)
+  const [images, setImages] = useState<PendingImage[]>([])
+  const [imageNote, setImageNote] = useState<string | null>(null)
 
   const streamingRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
@@ -224,6 +246,13 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const nearBottomRef = useRef(true)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const imagesRef = useRef<PendingImage[]>([])
+  const imageSeq = useRef(0)
+
+  useEffect(() => {
+    imagesRef.current = images
+  }, [images])
 
   const dispatchBanner = useCallback((event: BannerEvent) => {
     setBanner((s) => reduceBanner(s, event))
@@ -280,6 +309,8 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
     setTurns([])
     setVoices([])
     setVoicesWarning(null)
+    setImages([])
+    setImageNote(null)
     dispatchBanner({ type: 'roomSwitch', roomId })
     void loadTurns('initial')
     void loadVoices()
@@ -312,9 +343,65 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
     nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX
   }
 
+  async function addFiles(files: File[]) {
+    if (files.length === 0) return
+    const refusals: string[] = []
+    const accepted: File[] = []
+    let slots = MAX_IMAGES_PER_TURN - imagesRef.current.length
+    for (const f of files) {
+      const name = f.name || 'image'
+      const reason = checkImage(f.type, f.size)
+      if (reason) {
+        refusals.push(`${name}: ${reason}`)
+        continue
+      }
+      if (slots <= 0) {
+        refusals.push(`${name}: at most ${MAX_IMAGES_PER_TURN} images per turn`)
+        continue
+      }
+      slots--
+      accepted.push(f)
+    }
+    const read: PendingImage[] = []
+    for (const f of accepted) {
+      try {
+        const url = await readAsDataUrl(f)
+        const comma = url.indexOf(',')
+        const base64 = comma >= 0 ? url.slice(comma + 1) : ''
+        if (!base64) {
+          refusals.push(`${f.name || 'image'}: could not be read`)
+          continue
+        }
+        read.push({ id: ++imageSeq.current, mimeType: f.type, base64, name: f.name || 'image', previewUrl: url })
+      } catch (err) {
+        refusals.push(`${f.name || 'image'}: ${describeError(err)}`)
+      }
+    }
+    if (read.length > 0) setImages((prev) => [...prev, ...read].slice(0, MAX_IMAGES_PER_TURN))
+    setImageNote(refusals.length > 0 ? `Not attached: ${refusals.join('; ')}` : null)
+  }
+
+  function onFilesPicked(e: ChangeEvent<HTMLInputElement>) {
+    const files = e.target.files ? Array.from(e.target.files) : []
+    e.target.value = ''
+    void addFiles(files)
+  }
+
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
+    if (files.length === 0) return
+    e.preventDefault()
+    void addFiles(files)
+  }
+
+  function removeImage(id: number) {
+    setImages((prev) => prev.filter((i) => i.id !== id))
+  }
+
   async function send(prompt: string, voiceId: string) {
     const text = prompt.trim()
     if (!text || streamingRef.current) return
+    const outgoing: TurnImageInput[] = images.map(({ mimeType, base64 }) => ({ mimeType, base64 }))
     streamingRef.current = true
     nearBottomRef.current = true
     setStreaming(true)
@@ -342,6 +429,10 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
       if (!started) {
         started = true
         dispatchBanner({ type: 'success' })
+        if (outgoing.length > 0) {
+          setImages([])
+          setImageNote(null)
+        }
       }
       setCard((c) => (c ? applyEvent(c, e) : c))
     }
@@ -351,7 +442,15 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
     }
 
     try {
-      await postTurn(roomId, text, voiceId, onEvent, controller.signal, onProblem)
+      await postTurn(
+        roomId,
+        text,
+        voiceId,
+        onEvent,
+        controller.signal,
+        onProblem,
+        outgoing.length > 0 ? outgoing : undefined,
+      )
     } catch (err) {
       if (abortRef.current !== controller) return
       if (controller.signal.aborted) {
@@ -397,6 +496,7 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
       : null
 
   const selectedLabel = voiceMeta(voice).label
+  const attachFull = images.length >= MAX_IMAGES_PER_TURN
 
   let listState = null
   if (turns.length === 0 && !card) {
@@ -444,12 +544,49 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
             </div>
           )}
           <VoiceSelector voices={voices} selected={voice} onSelect={setVoice} onInvite={invite} disabled={streaming} />
+          {images.length > 0 && (
+            <ul className="flex flex-wrap gap-2" aria-label="Attached images">
+              {images.map((img) => (
+                <li key={img.id} className="relative h-16 w-16 overflow-hidden rounded-control border border-border bg-surface-muted">
+                  <img src={img.previewUrl} alt={img.name} title={img.name} className="h-full w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => removeImage(img.id)}
+                    disabled={streaming}
+                    aria-label={`Remove ${img.name}`}
+                    className="absolute top-0.5 right-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-surface/90 text-fg-muted hover:text-fg disabled:opacity-50"
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="flex items-end gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              hidden
+              onChange={onFilesPicked}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={streaming || attachFull}
+              aria-label="Attach images"
+              title={attachFull ? `At most ${MAX_IMAGES_PER_TURN} images per turn` : 'Attach images (PNG, JPEG, WebP, max 5 MB)'}
+              className="inline-flex min-h-10 w-10 shrink-0 items-center justify-center rounded-control border border-border bg-surface text-fg-muted hover:bg-surface-muted hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <ImagePlus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
             <textarea
               ref={textareaRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={onKeyDown}
+              onPaste={onPaste}
               rows={1}
               aria-label={`Message to ${selectedLabel}`}
               placeholder={`Ask ${selectedLabel}… (⌘/Ctrl+Enter to send)`}
@@ -477,6 +614,20 @@ export default function ChatPanel({ roomId }: ChatPanelProps) {
               </button>
             )}
           </div>
+          {imageNote && (
+            <div role="status" className="flex items-start gap-2 text-xs text-warning">
+              <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span className="min-w-0 flex-1 break-words">{imageNote}</span>
+              <button
+                type="button"
+                onClick={() => setImageNote(null)}
+                aria-label="Dismiss"
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-control hover:bg-warning/10"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

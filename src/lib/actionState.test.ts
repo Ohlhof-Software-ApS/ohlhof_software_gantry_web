@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest'
-import { allowedButtons, displayState, isTerminal, showsOutput, statusText } from './actionState'
+import {
+  allowedButtons,
+  commandLineOf,
+  diffLineClass,
+  displayState,
+  isDangerous,
+  isTerminal,
+  showsOutput,
+  statusText,
+  workingDirOf,
+  writeTargetOf,
+} from './actionState'
 import type { ActionDisplayState, ActionLike } from './actionState'
 
 function make(partial: Partial<ActionLike> = {}): ActionLike {
@@ -21,6 +32,55 @@ describe('action buttons', () => {
     for (const status of ['approved', 'executed', 'failed', 'rejected', 'weird']) {
       expect(allowedButtons(make({ status }))).toEqual([])
     }
+  })
+
+  it('offers confirm instead of approve for a dangerous proposed command', () => {
+    const top = make({ kind: 'command', dangerous: true, params: { command: 'git push' } })
+    expect(allowedButtons(top)).toEqual(['confirm', 'reject'])
+    const inParams = make({ kind: 'command', params: { command: 'git push', dangerous: true } })
+    expect(allowedButtons(inParams)).toEqual(['confirm', 'reject'])
+    expect(allowedButtons(top, true)).toEqual([])
+    expect(allowedButtons(inParams, true)).toEqual([])
+    expect(isDangerous(make({ params: { dangerous: 'true' } }))).toBe(true)
+    expect(isDangerous(make({ params: { dangerous: '1' } }))).toBe(true)
+    expect(isDangerous(make({ params: { dangerous: false } }))).toBe(false)
+  })
+
+  it('offers approve and reject for a non-dangerous write_file', () => {
+    const a = make({ kind: 'write_file', params: { path: '/c/tmp/a.txt', content: 'x', diff: '', newFile: true } })
+    expect(allowedButtons(a)).toEqual(['approve', 'reject'])
+  })
+})
+
+describe('new action helpers', () => {
+  it('reads command line and working directory of command actions only', () => {
+    const c = make({ kind: 'command', params: { command: 'echo hi', cwd: '/srv/projects' } })
+    expect(commandLineOf(c)).toBe('echo hi')
+    expect(workingDirOf(c)).toBe('/srv/projects')
+    const other = make({ kind: 'validate', params: { runFile: 'x.run.yaml', command: 'x', cwd: '/y' } })
+    expect(commandLineOf(other)).toBeNull()
+    expect(workingDirOf(other)).toBeNull()
+  })
+
+  it('reads the write target of write_file actions', () => {
+    const existing = make({ kind: 'write_file', params: { path: '/c/tmp/x.txt', diff: '-old\n+new', newFile: false } })
+    expect(writeTargetOf(existing)).toEqual({ path: '/c/tmp/x.txt', newFile: false, diff: '-old\n+new' })
+    const created = make({ kind: 'write_file', params: { path: '/c/tmp/n.txt', newFile: true } })
+    expect(writeTargetOf(created)).toEqual({ path: '/c/tmp/n.txt', newFile: true, diff: '' })
+    const topLevel = make({ kind: 'write_file', params: { path: '/c/tmp/t.txt' }, newFile: true, diff: '+a' })
+    expect(writeTargetOf(topLevel)).toEqual({ path: '/c/tmp/t.txt', newFile: true, diff: '+a' })
+    expect(writeTargetOf(make({ kind: 'command', params: { command: 'ls' } }))).toBeNull()
+  })
+
+  it('classifies diff lines', () => {
+    const lines = ['--- a/x.txt', '+++ b/x.txt', '@@ -1,2 +1,2 @@', '-old', '+new', ' same']
+    expect(lines.map(diffLineClass)).toEqual(['hunk', 'hunk', 'hunk', 'del', 'add', 'ctx'])
+  })
+
+  it('shows a failed command with its exit code', () => {
+    const a = make({ kind: 'command', status: 'failed', exitCode: 2, error: 'exit 2' })
+    expect(displayState(a)).toBe('failed')
+    expect(statusText(a)).toBe('failed (exit 2)')
   })
 })
 

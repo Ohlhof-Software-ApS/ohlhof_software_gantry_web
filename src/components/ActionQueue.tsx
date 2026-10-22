@@ -3,13 +3,24 @@ import { Check, ListChecks, LoaderCircle, RotateCw, TriangleAlert, X } from 'luc
 import { approveAction, isUnauthorized, listActions, rejectAction } from '../api/client'
 import type { RoomAction } from '../api/types'
 import { usePolling } from '../hooks/usePolling'
-import { allowedButtons, displayState, isTerminal, showsOutput, statusText } from '../lib/actionState'
+import {
+  allowedButtons,
+  commandLineOf,
+  diffLineClass,
+  displayState,
+  isDangerous,
+  isTerminal,
+  showsOutput,
+  statusText,
+  workingDirOf,
+  writeTargetOf,
+} from '../lib/actionState'
 import type { ActionDisplayState } from '../lib/actionState'
 import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
 
 type Filter = 'all' | 'proposed' | 'approved' | 'executed' | 'rejected' | 'failed'
 type Scope = 'all' | 'room'
-type PendingKind = 'approve' | 'reject'
+type PendingKind = 'approve' | 'confirm' | 'reject'
 
 const FILTERS: Filter[] = ['all', 'proposed', 'approved', 'executed', 'rejected', 'failed']
 
@@ -20,6 +31,13 @@ const STATE_STYLES: Record<ActionDisplayState, string> = {
   rejected: 'border-border bg-surface-muted text-fg-muted',
   failed: 'border-danger/40 bg-danger/10 text-danger',
   unknown: 'border-border bg-surface-muted text-fg-subtle',
+}
+
+const DIFF_STYLES: Record<'add' | 'del' | 'hunk' | 'ctx', string> = {
+  add: 'text-success',
+  del: 'text-danger',
+  hunk: 'text-fg-subtle',
+  ctx: 'text-fg',
 }
 
 const EMPTY_HINT = 'Voices propose actions here; nothing runs until you approve.'
@@ -34,10 +52,69 @@ function formatTime(raw: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? raw : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
 }
 
+// The write_file view: target path, new-file badge and the coloured diff (or the content when there is no diff).
+function WriteFileView({ action }: { action: RoomAction }) {
+  const target = writeTargetOf(action)
+  if (!target) return null
+  const content = typeof action.params?.content === 'string' ? action.params.content : ''
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <code className="min-w-0 font-mono text-xs break-all text-fg">{target.path || '(no path)'}</code>
+        {target.newFile && (
+          <span className="rounded-badge border border-info/40 bg-info/10 px-1.5 py-px text-[11px] font-medium text-info">
+            new file
+          </span>
+        )}
+      </div>
+      {target.diff ? (
+        <pre className="max-h-80 overflow-auto rounded-control border border-border bg-surface-muted p-2 font-mono text-xs whitespace-pre">
+          {target.diff.split('\n').map((line, i) => (
+            <span key={i} className={`block ${DIFF_STYLES[diffLineClass(line)]}`}>
+              {line === '' ? ' ' : line}
+            </span>
+          ))}
+        </pre>
+      ) : (
+        content && (
+          <pre className="max-h-80 overflow-auto rounded-control border border-border bg-surface-muted p-2 font-mono text-xs whitespace-pre-wrap break-all text-fg">
+            {content}
+          </pre>
+        )
+      )}
+    </div>
+  )
+}
+
+// The command view: the exact command line, its working directory and the dangerous badge.
+function CommandView({ action }: { action: RoomAction }) {
+  const line = commandLineOf(action) ?? ''
+  const cwd = workingDirOf(action)
+  const dangerous = isDangerous(action)
+  const pattern = typeof action.params?.matchedPattern === 'string' ? action.params.matchedPattern : ''
+  return (
+    <div className="flex flex-col gap-1">
+      {dangerous && (
+        <span
+          title={pattern ? `matches deny pattern ${pattern}` : 'matches a deny pattern'}
+          className="inline-flex w-fit items-center gap-1 rounded-badge border border-danger/40 bg-danger/10 px-1.5 py-px text-[11px] font-medium text-danger"
+        >
+          <TriangleAlert className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+          dangerous
+        </span>
+      )}
+      <pre className="overflow-x-auto rounded-control border border-border bg-surface-muted p-2 font-mono text-xs whitespace-pre-wrap break-all text-fg">
+        {line || '(empty)'}
+      </pre>
+      {cwd && <span className="font-mono text-xs break-all text-fg-subtle">in {cwd}</span>}
+    </div>
+  )
+}
+
 /** Props of the action queue: `roomId` enables the this-room scope, `onDecided` fires after approve or reject, `onCount` gets the proposed count. */
 export type ActionQueueProps = { roomId?: string; onDecided?: () => void; onCount?: (n: number) => void }
 
-/** The approval-gated action queue: state filters, verbatim argv and output, and explicit Approve and Reject buttons. */
+/** The approval-gated action queue: state filters, write_file diffs, command lines, verbatim argv and output, and explicit Approve, Confirm and Reject buttons. */
 export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
   const [filter, setFilter] = useState<Filter>('all')
   const [scope, setScope] = useState<Scope>('all')
@@ -79,7 +156,12 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
     setPending((p) => ({ ...p, [action.id]: kind }))
     dismissCardError(action.id)
     try {
-      const res = kind === 'approve' ? await approveAction(action.id) : await rejectAction(action.id)
+      const res =
+        kind === 'reject'
+          ? await rejectAction(action.id)
+          : kind === 'confirm'
+            ? await approveAction(action.id, { confirm: true })
+            : await approveAction(action.id)
       if (res.action) setOverrides((o) => ({ ...o, [action.id]: res.action }))
     } catch (err) {
       if (!isUnauthorized(err)) setCardErrors((e) => ({ ...e, [action.id]: messageOf(err) }))
@@ -114,6 +196,8 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
           const state = displayState(a)
           const buttons = allowedButtons(a)
           const busy = pending[a.id]
+          const isWrite = a.kind === 'write_file'
+          const isCommand = a.kind === 'command'
           const params = Object.entries(a.params ?? {})
           const argv = a.argv ?? []
           return (
@@ -133,7 +217,9 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
                   {a.rejectedAt && <span>rejected {formatTime(a.rejectedAt)}</span>}
                 </div>
               )}
-              {params.length > 0 && (
+              {isWrite && <WriteFileView action={a} />}
+              {isCommand && <CommandView action={a} />}
+              {!isWrite && !isCommand && params.length > 0 && (
                 <div className="flex flex-wrap gap-1">
                   {params.map(([k, v]) => (
                     <span
@@ -145,20 +231,22 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
                   ))}
                 </div>
               )}
-              <div className="flex flex-col gap-1">
-                <span className="text-xs text-fg-subtle">argv</span>
-                <div className="flex flex-wrap gap-1">
-                  {argv.map((arg, i) => (
-                    <code
-                      key={i}
-                      className="rounded-badge border border-border bg-surface-muted px-1.5 font-mono text-xs whitespace-pre-wrap break-all text-fg"
-                    >
-                      {arg}
-                    </code>
-                  ))}
-                  {argv.length === 0 && <span className="text-xs text-fg-subtle">(empty)</span>}
+              {!isWrite && !isCommand && (
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs text-fg-subtle">argv</span>
+                  <div className="flex flex-wrap gap-1">
+                    {argv.map((arg, i) => (
+                      <code
+                        key={i}
+                        className="rounded-badge border border-border bg-surface-muted px-1.5 font-mono text-xs whitespace-pre-wrap break-all text-fg"
+                      >
+                        {arg}
+                      </code>
+                    ))}
+                    {argv.length === 0 && <span className="text-xs text-fg-subtle">(empty)</span>}
+                  </div>
                 </div>
-              </div>
+              )}
               {showsOutput(state) && (
                 <div className="flex flex-col gap-1">
                   <div className="flex flex-wrap gap-x-3 text-xs">
@@ -208,6 +296,21 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
                         <Check className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                       )}
                       {busy === 'approve' ? 'Running…' : 'Approve & run'}
+                    </button>
+                  )}
+                  {buttons.includes('confirm') && (
+                    <button
+                      type="button"
+                      disabled={busy !== undefined}
+                      onClick={() => void decide(a, 'confirm')}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control bg-danger px-3 text-sm font-medium text-bg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
+                    >
+                      {busy === 'confirm' ? (
+                        <LoaderCircle className="h-4 w-4 animate-spin" strokeWidth={1.75} aria-hidden="true" />
+                      ) : (
+                        <TriangleAlert className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                      )}
+                      {busy === 'confirm' ? 'Running…' : 'Confirm & run'}
                     </button>
                   )}
                   {buttons.includes('reject') && (

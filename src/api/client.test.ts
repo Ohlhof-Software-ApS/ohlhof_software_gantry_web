@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import {
   ApiError,
+  MAX_IMAGE_BYTES,
   TOKEN_STORAGE_KEY,
   answerEscalation,
   approveAction,
+  buildTurnBody,
   buildUrl,
+  checkImage,
   getToken,
   getTurn,
   isUnauthorized,
@@ -297,5 +300,59 @@ describe('postTurn streaming', () => {
     await postTurn('general', 'hi', 'lead', () => undefined).catch(() => undefined)
     off()
     expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends attached images in the turn body', async () => {
+    const fn = stubFetch(() => new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } }))
+    await postTurn('general', 'look', 'lead', () => undefined, undefined, undefined, [
+      { mimeType: 'image/png', base64: 'AAAA' },
+    ])
+    const body = JSON.parse(String(fn.mock.calls[0][1]?.body))
+    expect(body).toEqual({ prompt: 'look', voice: 'lead', images: [{ mimeType: 'image/png', data: 'AAAA' }] })
+  })
+})
+
+describe('approve confirm', () => {
+  it('posts the confirm body when asked', async () => {
+    const fn = stubFetch(() => jsonResponse({ action: {} }))
+    await approveAction(3, { confirm: true })
+    expect(fn.mock.calls[0][0]).toBe('/room/actions/3/approve')
+    const init = fn.mock.calls[0][1]
+    expect(init?.method).toBe('POST')
+    expect(JSON.parse(String(init?.body))).toEqual({ confirm: true })
+  })
+
+  it('sends no body for a plain approve', async () => {
+    const fn = stubFetch(() => jsonResponse({ action: {} }))
+    await approveAction(3)
+    expect(fn.mock.calls[0][1]?.body).toBeUndefined()
+    await approveAction(3, { confirm: false })
+    expect(fn.mock.calls[1][1]?.body).toBeUndefined()
+  })
+})
+
+describe('turn body and image checks', () => {
+  it('omits images when there are none', () => {
+    const body = buildTurnBody('hi', 'lead')
+    expect(body).toEqual({ prompt: 'hi', voice: 'lead' })
+    expect('images' in body).toBe(false)
+    expect('images' in buildTurnBody('hi', 'lead', [])).toBe(false)
+  })
+
+  it('carries one image', () => {
+    const body = buildTurnBody('hi', 'lead', [{ mimeType: 'image/png', base64: 'AAAA' }])
+    expect(body.images).toEqual([{ mimeType: 'image/png', data: 'AAAA' }])
+  })
+
+  it('throws for seven images', () => {
+    const seven = Array.from({ length: 7 }, () => ({ mimeType: 'image/png', base64: 'AAAA' }))
+    expect(() => buildTurnBody('hi', 'lead', seven)).toThrow()
+  })
+
+  it('checks type and size', () => {
+    expect(checkImage('image/gif', 1000)).not.toBeNull()
+    expect(checkImage('image/png', 6 * 1024 * 1024)).not.toBeNull()
+    expect(checkImage('image/webp', 1024 * 1024)).toBeNull()
+    expect(checkImage('image/jpeg', MAX_IMAGE_BYTES)).toBeNull()
   })
 })

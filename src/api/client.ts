@@ -5,14 +5,17 @@ import type {
   ActionsResponse,
   AnswerRequest,
   AnswerResponse,
+  ApproveRequest,
   CreateRoomResponse,
   DraftResponse,
   HealthResponse,
   InboxResponse,
+  PostTurnRequest,
   RoomsResponse,
   SearchResponse,
   StatusResponse,
   TurnEvent,
+  TurnImageInput,
   TurnResponse,
   TurnsResponse,
   VoicesResponse,
@@ -20,6 +23,15 @@ import type {
 
 /** The single sessionStorage key holding the bearer token (kept for this browser session only). */
 export const TOKEN_STORAGE_KEY = 'gantry.room.token'
+
+/** The image mime types a turn may carry. */
+export const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
+
+/** Maximum size of one image attachment in bytes (5 MB). */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+/** Maximum number of images attached to one turn. */
+export const MAX_IMAGES_PER_TURN = 6
 
 let legacyRemoved = false
 
@@ -139,6 +151,32 @@ export function buildHeaders(token: string | null, hasBody: boolean): Record<str
   return headers
 }
 
+/** Null when an image of `mimeType` and `sizeBytes` may be attached, otherwise the reason it is refused. */
+export function checkImage(mimeType: string, sizeBytes: number): string | null {
+  const allowed: readonly string[] = ALLOWED_IMAGE_TYPES
+  if (!allowed.includes(mimeType)) {
+    return `unsupported type ${mimeType || '(unknown)'} (allowed: PNG, JPEG, WebP)`
+  }
+  if (sizeBytes > MAX_IMAGE_BYTES) return 'larger than 5 MB'
+  return null
+}
+
+/** The turn body: prompt and voice as before, plus `images` (as `{mimeType, data}`) only when there are some; throws for more than `MAX_IMAGES_PER_TURN`. */
+export function buildTurnBody(prompt: string, voice: string, images?: TurnImageInput[]): PostTurnRequest {
+  const list = images ?? []
+  if (list.length > MAX_IMAGES_PER_TURN) {
+    throw new Error(`at most ${MAX_IMAGES_PER_TURN} images per turn, got ${list.length}`)
+  }
+  const body: PostTurnRequest = { prompt, voice }
+  if (list.length > 0) body.images = list.map((i) => ({ mimeType: i.mimeType, data: i.base64 }))
+  return body
+}
+
+/** The URL of a stored turn attachment (fetch it with auth headers, not a plain img src). */
+export function attachmentUrl(id: number): string {
+  return buildUrl('/attachments/' + id)
+}
+
 function seg(value: string | number): string {
   return encodeURIComponent(String(value))
 }
@@ -255,8 +293,11 @@ export function listActions(opts?: { room?: string; status?: string }): Promise<
   return request<ActionsResponse>('GET', '/actions', { query: { room: opts?.room, status: opts?.status } })
 }
 
-/** POST /room/actions/`id`/approve: the only call that executes an action. */
-export function approveAction(id: number | string): Promise<ActionResponse> {
+/** POST /room/actions/`id`/approve: the only call that executes an action; `{confirm: true}` is sent only when asked (required for dangerous commands), otherwise no body. */
+export function approveAction(id: number | string, opts?: ApproveRequest): Promise<ActionResponse> {
+  if (opts?.confirm === true) {
+    return request<ActionResponse>('POST', `/actions/${seg(id)}/approve`, { body: { confirm: true } })
+  }
   return request<ActionResponse>('POST', `/actions/${seg(id)}/approve`)
 }
 
@@ -265,7 +306,7 @@ export function rejectAction(id: number | string): Promise<ActionResponse> {
   return request<ActionResponse>('POST', `/actions/${seg(id)}/reject`)
 }
 
-/** POST /room/rooms/`roomId`/turns: streams typed SSE events to `onEvent` in order (error and done included) and every unparsable frame to `onProblem`. */
+/** POST /room/rooms/`roomId`/turns: streams typed SSE events to `onEvent` in order (error and done included) and every unparsable frame to `onProblem`; optional `images` travel base64 in the body. */
 export async function postTurn(
   roomId: string,
   prompt: string,
@@ -273,8 +314,10 @@ export async function postTurn(
   onEvent: (e: TurnEvent) => void,
   signal?: AbortSignal,
   onProblem?: (problem: string, frame: SseFrame) => void,
+  images?: TurnImageInput[],
 ): Promise<void> {
-  const res = await fetch(buildUrl(`/rooms/${seg(roomId)}/turns`), init('POST', { prompt, voice }, signal))
+  const body = buildTurnBody(prompt, voice, images)
+  const res = await fetch(buildUrl(`/rooms/${seg(roomId)}/turns`), init('POST', body, signal))
   await checkResponse(res)
   if (!res.body) return
   const parser = createSseParser()

@@ -76,6 +76,24 @@ export interface CreateRoomResponse {
 /** The role of a turn. */
 export type TurnRole = 'user' | 'assistant' | 'tool'
 
+/** An image picked in the composer: mime type plus raw base64 (no data: prefix). */
+export interface TurnImageInput {
+  mimeType: string
+  base64: string
+}
+
+/** One image as the turn endpoint reads it: mime type plus raw base64 in `data`. */
+export interface TurnImageWire {
+  mimeType: string
+  data: string
+}
+
+/** A stored image attachment of a turn; the bytes are served by GET /room/attachments/`id`. */
+export interface TurnAttachment {
+  id: number
+  mimeType: string
+}
+
 /** A verbatim conversation turn. */
 export interface Turn {
   id: number
@@ -85,6 +103,7 @@ export interface Turn {
   model: string
   content: string
   created: string
+  attachments?: TurnAttachment[]
 }
 
 /** GET /room/rooms/`roomId`/turns response, oldest first. */
@@ -97,10 +116,11 @@ export interface TurnResponse {
   turn: Turn
 }
 
-/** POST /room/rooms/`roomId`/turns body; answered with SSE. */
+/** POST /room/rooms/`roomId`/turns body; answered with SSE (images only present when attached). */
 export interface PostTurnRequest {
   prompt: string
   voice?: string
+  images?: TurnImageWire[]
 }
 
 /** The kind of a search hit. */
@@ -197,7 +217,7 @@ export interface AnswerResponse {
 }
 
 /** The action kinds a voice or Frank may propose. */
-export const ACTION_KINDS = ['answer', 'validate', 'run', 'cancel', 'merge'] as const
+export const ACTION_KINDS = ['answer', 'validate', 'run', 'cancel', 'merge', 'write_file', 'command'] as const
 
 /** One action kind. */
 export type ActionKind = (typeof ACTION_KINDS)[number]
@@ -208,13 +228,13 @@ export const ACTION_STATUSES = ['proposed', 'approved', 'executed', 'rejected', 
 /** One action status. */
 export type ActionStatus = (typeof ACTION_STATUSES)[number]
 
-/** An approval-gated action. */
+/** An approval-gated action; write_file and command carry their details in params. */
 export interface RoomAction {
   id: number
   roomId: string
   turnId: number | null
   kind: ActionKind
-  params: Record<string, string>
+  params: Record<string, unknown>
   status: ActionStatus
   argv: string[]
   outputTail: string
@@ -224,6 +244,7 @@ export interface RoomAction {
   approvedAt: string | null
   executedAt: string | null
   rejectedAt: string | null
+  dangerous?: boolean
 }
 
 /** GET /room/actions response, newest first. */
@@ -234,6 +255,11 @@ export interface ActionsResponse {
 /** Response of approve and reject. */
 export interface ActionResponse {
   action: RoomAction
+}
+
+/** Optional body of POST /room/actions/`id`/approve; confirm is required for dangerous commands. */
+export interface ApproveRequest {
+  confirm?: boolean
 }
 
 /** The SSE event names of a turn answer. */
