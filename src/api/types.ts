@@ -94,7 +94,7 @@ export interface TurnAttachment {
   mimeType: string
 }
 
-/** A verbatim conversation turn. */
+/** A verbatim conversation turn; assistant turns may carry per-answer call totals (read them via `turnTotalsOf`). */
 export interface Turn {
   id: number
   roomId: string
@@ -104,6 +104,9 @@ export interface Turn {
   content: string
   created: string
   attachments?: TurnAttachment[]
+  callTotals?: unknown
+  calls?: unknown
+  usage?: unknown
 }
 
 /** GET /room/rooms/`roomId`/turns response, oldest first. */
@@ -322,3 +325,86 @@ export type TurnEvent =
   | { type: 'answer'; data: AnswerData }
   | { type: 'error'; data: ErrorData }
   | { type: 'done'; data: DoneData }
+
+/** The spend groupings GET /room/spend accepts. */
+export const SPEND_GROUPS = ['day', 'week', 'month'] as const
+
+/** One spend grouping: day, week or month. */
+export type SpendGroup = (typeof SPEND_GROUPS)[number]
+
+/** The normalized spend sources: room voices and Gantry runs. */
+export type SpendSource = 'room' | 'runs'
+
+/** Summed spend of a set of calls; missing numbers count as 0. */
+export interface SpendTotals {
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  costUsd: number
+  computedCostCalls?: number
+  unknownCostCalls?: number
+  durationMs?: number
+}
+
+/** A raw breakdown as the server sends it: a record keyed by name or an array of objects with a key field. */
+export type SpendBreakdownRaw = Record<string, unknown> | unknown[] | null | undefined
+
+/** One raw period of GET /room/spend (keys like `2026-05-04`, `2026-W19` or `2026-05`). */
+export interface SpendPeriodRaw {
+  period?: string
+  key?: string
+  total?: unknown
+  bySource?: SpendBreakdownRaw
+  byModel?: SpendBreakdownRaw
+  byWorkspace?: SpendBreakdownRaw
+}
+
+/** GET /room/spend response; parsed tolerantly by the normalizers in `lib/spend`. */
+export interface SpendResponse {
+  from?: string | null
+  to?: string | null
+  group?: string
+  total?: unknown
+  periods?: unknown
+  bySource?: SpendBreakdownRaw
+  byModel?: SpendBreakdownRaw
+  byWorkspace?: SpendBreakdownRaw
+}
+
+/** One entry of GET /room/spend/items: a room voice call or a Gantry run call. */
+export interface SpendItem {
+  time?: string
+  source?: string
+  workspace?: string | null
+  roomId?: string | null
+  runId?: string | null
+  voice?: string | null
+  role?: string | null
+  step?: string | null
+  model?: string | null
+  route?: string | null
+  inputTokens?: number | null
+  outputTokens?: number | null
+  costUsd?: number | null
+  costComputed?: boolean
+  durationMs?: number | null
+  ok?: boolean
+  error?: string | null
+}
+
+/** GET /room/spend/items response, newest first. */
+export interface SpendItemsResponse {
+  items?: SpendItem[]
+  total?: number
+  nextOffset?: number | null
+  hasMore?: boolean
+}
+
+/** The per-answer call totals of an assistant turn, summed by the server from its call records. */
+export interface TurnCallTotals {
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  costUsd: number | null
+  durationMs: number
+}

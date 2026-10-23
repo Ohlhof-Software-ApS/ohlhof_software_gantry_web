@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
+  Coins,
   Inbox,
   ListChecks,
   Menu,
@@ -33,6 +34,7 @@ import ReferenceViewer from './components/ReferenceViewer'
 import RoomSwitcher, { roomLabel } from './components/RoomSwitcher'
 import SearchPanel from './components/SearchPanel'
 import SignInScreen from './components/SignInScreen'
+import SpendPanel from './components/SpendPanel'
 import { StatusBoard } from './components/StatusBoard'
 import ThemeToggle from './components/ThemeToggle'
 import { usePolling } from './hooks/usePolling'
@@ -41,7 +43,7 @@ import type { BannerEvent, BannerState } from './lib/errorBanner'
 import { orderRooms } from './lib/rooms'
 
 /** The tabs of the right panel. */
-export type SidePanel = 'inbox' | 'actions' | 'status'
+export type SidePanel = 'inbox' | 'actions' | 'status' | 'spend'
 
 /** The view shown on phone width: the chat or the panel tabs. */
 export type MobileView = 'chat' | 'panel'
@@ -56,6 +58,7 @@ const PANEL_TABS: { id: SidePanel; label: string; icon: LucideIcon }[] = [
   { id: 'inbox', label: 'Inbox', icon: Inbox },
   { id: 'actions', label: 'Actions', icon: ListChecks },
   { id: 'status', label: 'Status', icon: Activity },
+  { id: 'spend', label: 'Spend', icon: Coins },
 ]
 
 const ICON_BUTTON =
@@ -169,6 +172,7 @@ function App() {
       statusCount.error || !statusCount.data
         ? undefined
         : (statusCount.data.runs ?? []).filter((r) => ACTIVE_RUN_STATUSES.has(r.status)).length,
+    spend: undefined,
   }
   const counts: Record<SidePanel, number | undefined> = {
     ...polledCounts,
@@ -255,6 +259,8 @@ function App() {
         )
       case 'status':
         return <StatusBoard key={`status-${authVersion}`} onCount={onStatusCount} />
+      case 'spend':
+        return <SpendPanel key={`spend-${authVersion}`} />
     }
   }
 

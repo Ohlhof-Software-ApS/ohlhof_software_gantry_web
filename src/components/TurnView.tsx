@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Bot, ChevronDown, ChevronRight, Compass, Megaphone, Palette, ShieldAlert, User, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Turn } from '../api/types'
+import { formatCalls, formatDurationMs, formatTokens, formatUsd, turnTotalsOf } from '../lib/spend'
 import AnswerText from './AnswerText'
 
 /** How one voice is shown: label, icon and token-based colour classes (border, text, soft background). */
@@ -91,7 +92,7 @@ function ToolRow({ turn, time }: { turn: Turn; time: string }) {
 /** Props of one rendered turn. */
 export type TurnViewProps = { turn: Turn }
 
-/** Renders one turn: Frank as an accent-tinted card on the right, voices as cards with icon, name and model, tool notes as a compact row. */
+/** Renders one turn: Frank as an accent-tinted card on the right, voices as cards with icon, name, model and a call totals footer, tool notes as a compact row. */
 export default function TurnView({ turn }: TurnViewProps) {
   const time = timeOf(turn.created)
 
@@ -116,6 +117,7 @@ export default function TurnView({ turn }: TurnViewProps) {
 
   const meta = voiceMeta(turn.voice)
   const Icon = meta.Icon
+  const totals = turnTotalsOf(turn)
   return (
     <article className={`w-full rounded-card border border-l-4 border-border ${meta.border} bg-surface px-4 py-3`}>
       <header className="mb-2 flex min-w-0 items-center gap-2">
@@ -129,6 +131,12 @@ export default function TurnView({ turn }: TurnViewProps) {
       <div className="text-fg">
         <AnswerText text={turn.content} />
       </div>
+      {totals && (
+        <p className="mt-2 text-xs text-fg-subtle tabular-nums">
+          {formatCalls(totals.calls)} · {formatTokens(totals.inputTokens)} in / {formatTokens(totals.outputTokens)} out ·{' '}
+          {formatUsd(totals.costUsd)} · {formatDurationMs(totals.durationMs)}
+        </p>
+      )}
     </article>
   )
 }

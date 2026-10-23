@@ -13,6 +13,9 @@ import type {
   PostTurnRequest,
   RoomsResponse,
   SearchResponse,
+  SpendGroup,
+  SpendItemsResponse,
+  SpendResponse,
   StatusResponse,
   TurnEvent,
   TurnImageInput,
@@ -20,6 +23,7 @@ import type {
   TurnsResponse,
   VoicesResponse,
 } from './types'
+import { spendItemsQuery, spendQuery } from '../lib/spend'
 
 /** The single sessionStorage key holding the bearer token (kept for this browser session only). */
 export const TOKEN_STORAGE_KEY = 'gantry.room.token'
@@ -304,6 +308,21 @@ export function approveAction(id: number | string, opts?: ApproveRequest): Promi
 /** POST /room/actions/`id`/reject: rejects a proposed action for good. */
 export function rejectAction(id: number | string): Promise<ActionResponse> {
   return request<ActionResponse>('POST', `/actions/${seg(id)}/reject`)
+}
+
+/** GET /room/spend: totals per period split by source, model and workspace for a local date range. */
+export function getSpend(params: { from?: string; to?: string; group?: SpendGroup }): Promise<SpendResponse> {
+  return request<SpendResponse>('GET', '/spend', { query: spendQuery(params) })
+}
+
+/** GET /room/spend/items: individual spend entries newest first, paged by limit and offset. */
+export function listSpendItems(params: {
+  from?: string
+  to?: string
+  limit?: number
+  offset?: number
+}): Promise<SpendItemsResponse> {
+  return request<SpendItemsResponse>('GET', '/spend/items', { query: spendItemsQuery(params) })
 }
 
 /** POST /room/rooms/`roomId`/turns: streams typed SSE events to `onEvent` in order (error and done included) and every unparsable frame to `onProblem`; optional `images` travel base64 in the body. */
