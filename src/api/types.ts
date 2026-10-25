@@ -371,13 +371,14 @@ export interface SpendResponse {
   byWorkspace?: SpendBreakdownRaw
 }
 
-/** One entry of GET /room/spend/items: a room voice call or a Gantry run call. */
+/** One entry of GET /room/spend/items: a room voice call or a Gantry run call; the server sends the computed-cost flag as `computed` (`costComputed` is an accepted fallback). */
 export interface SpendItem {
   time?: string
   source?: string
   workspace?: string | null
   roomId?: string | null
   runId?: string | null
+  turnId?: number | null
   voice?: string | null
   role?: string | null
   step?: string | null
@@ -386,6 +387,7 @@ export interface SpendItem {
   inputTokens?: number | null
   outputTokens?: number | null
   costUsd?: number | null
+  computed?: boolean
   costComputed?: boolean
   durationMs?: number | null
   ok?: boolean
@@ -396,6 +398,8 @@ export interface SpendItem {
 export interface SpendItemsResponse {
   items?: SpendItem[]
   total?: number
+  offset?: number
+  limit?: number
   nextOffset?: number | null
   hasMore?: boolean
 }

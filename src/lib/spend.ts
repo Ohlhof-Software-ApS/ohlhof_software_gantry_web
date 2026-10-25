@@ -299,8 +299,9 @@ export function normalizePeriods(resp: SpendResponse | null | undefined): SpendP
   return out.sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0))
 }
 
-/** True when the server computed the cost of the item from prices instead of recording it. */
+/** True when the server computed the cost of the item from prices instead of recording it: the server key `computed` wins, `costComputed` is the fallback. */
 export function isComputedCost(item: SpendItem): boolean {
+  if (typeof item?.computed === 'boolean') return item.computed
   return item?.costComputed === true
 }
 

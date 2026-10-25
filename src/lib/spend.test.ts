@@ -1,11 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getSpend, listSpendItems } from '../api/client'
+import type { SpendItemsResponse, SpendResponse, Turn } from '../api/types'
 import {
   defaultRange,
   formatPeriod,
   formatUsd,
+  isComputedCost,
+  itemActor,
+  itemOrigin,
   nextOffset,
   normalizeBreakdown,
   normalizePeriods,
+  normalizeTotals,
   sourceTotals,
   spendItemsUrl,
   spendUrl,
@@ -178,5 +184,195 @@ describe('turnTotalsOf', () => {
     expect(t?.calls).toBe(2)
     expect(t?.durationMs).toBe(10)
     expect(t?.costUsd).toBeNull()
+  })
+})
+
+// Fixtures shaped exactly like the server's SpendService JSON and the turn JSON of the room router.
+function totals(calls: number, input: number, output: number, cost: number, computed: number, durationMs: number) {
+  return {
+    calls,
+    inputTokens: input,
+    outputTokens: output,
+    costUsd: cost,
+    computedCostCalls: computed,
+    unknownCostCalls: 0,
+    durationMs,
+  }
+}
+
+const SERVER_SPEND: SpendResponse = {
+  from: '2026-05-04',
+  to: '2026-05-06',
+  group: 'day',
+  periods: [
+    {
+      period: '2026-05-04',
+      total: totals(3, 6000, 600, 0.6, 1, 9000),
+      bySource: {
+        room: totals(2, 2000, 200, 0.1, 0, 3000),
+        runs: totals(1, 4000, 400, 0.5, 1, 6000),
+      },
+      byModel: {
+        'claude-sonnet-4': totals(2, 2000, 200, 0.1, 0, 3000),
+        'gemini-2.5-pro': totals(1, 4000, 400, 0.5, 1, 6000),
+      },
+      byWorkspace: {
+        gantry: totals(3, 6000, 600, 0.6, 1, 9000),
+      },
+    },
+    {
+      period: '2026-05-05',
+      total: totals(1, 1000, 100, 0.05, 0, 1500),
+      bySource: {
+        room: totals(1, 1000, 100, 0.05, 0, 1500),
+        runs: totals(0, 0, 0, 0, 0, 0),
+      },
+      byModel: { 'claude-sonnet-4': totals(1, 1000, 100, 0.05, 0, 1500) },
+      byWorkspace: { gantry: totals(1, 1000, 100, 0.05, 0, 1500) },
+    },
+  ],
+  total: totals(4, 7000, 700, 0.65, 1, 10500),
+}
+
+const SERVER_ITEMS: SpendItemsResponse = {
+  items: [
+    {
+      time: '2026-05-05T09:00:00.000Z',
+      source: 'room',
+      workspace: 'gantry',
+      roomId: 'ws-gantry',
+      runId: '',
+      turnId: 12,
+      role: 'lead',
+      step: '',
+      model: 'claude-sonnet-4',
+      inputTokens: 1000,
+      outputTokens: 100,
+      costUsd: 0.05,
+      computed: false,
+      durationMs: 1500,
+      ok: true,
+    },
+    {
+      time: '2026-05-04T08:00:00.000Z',
+      source: 'runs',
+      workspace: 'gantry',
+      roomId: '',
+      runId: '2026-05-04_0800_gantry_room-core-6',
+      turnId: null,
+      role: 'implement',
+      step: 'implement',
+      model: 'gemini-2.5-pro',
+      inputTokens: 4000,
+      outputTokens: 400,
+      costUsd: 0.5,
+      computed: true,
+      durationMs: 6000,
+      ok: true,
+    },
+  ],
+  total: 2,
+  offset: 0,
+  limit: 50,
+  nextOffset: null,
+}
+
+const SERVER_TURN: Turn = {
+  id: 13,
+  roomId: 'ws-gantry',
+  role: 'assistant',
+  voice: 'lead',
+  model: 'claude-sonnet-4',
+  content: 'Answer',
+  created: '2026-05-05T09:00:05.000Z',
+  attachments: [],
+  callTotals: { calls: 3, inputTokens: 3000, outputTokens: 300, costUsd: 0.06, unknownCostCalls: 0, durationMs: 4500 },
+}
+
+describe('server-shaped spend JSON', () => {
+  it('reads period totals and the room/runs split', () => {
+    const periods = normalizePeriods(SERVER_SPEND)
+    expect(periods.map((p) => p.key)).toEqual(['2026-05-05', '2026-05-04'])
+    const day = periods[1]
+    expect(day.total.calls).toBe(3)
+    expect(day.total.costUsd).toBeCloseTo(0.6)
+    expect(day.total.computedCostCalls).toBe(1)
+    expect(day.room.calls).toBe(2)
+    expect(day.room.costUsd).toBeCloseTo(0.1)
+    expect(day.runs.calls).toBe(1)
+    expect(day.runs.costUsd).toBeCloseTo(0.5)
+    expect(day.byModel.map((e) => e.key)).toEqual(['gemini-2.5-pro', 'claude-sonnet-4'])
+    expect(day.byWorkspace[0].key).toBe('gantry')
+    const overall = normalizeTotals(SERVER_SPEND.total)
+    expect(overall.calls).toBe(4)
+    expect(overall.costUsd).toBeCloseTo(0.65)
+    expect(overall.durationMs).toBe(10500)
+  })
+
+  it('formats a Monday week key', () => {
+    expect(formatPeriod('2026-05-04', 'week')).toBe('Week of Mon 4 May 2026')
+  })
+
+  it('marks items the server flags as computed', () => {
+    const [room, run] = SERVER_ITEMS.items ?? []
+    expect(isComputedCost(run)).toBe(true)
+    expect(isComputedCost(room)).toBe(false)
+    expect(isComputedCost({ costComputed: true })).toBe(true)
+    expect(isComputedCost({ computed: false, costComputed: true })).toBe(false)
+    expect(itemActor(room)).toBe('lead')
+    expect(itemOrigin(room)).toBe('ws-gantry')
+    expect(itemOrigin(run)).toBe('2026-05-04_0800_gantry_room-core-6')
+  })
+
+  it('ends paging at nextOffset null', () => {
+    expect(nextOffset(SERVER_ITEMS, 0, 50)).toBeNull()
+    expect(nextOffset({ ...SERVER_ITEMS, nextOffset: 2 }, 0, 2)).toBe(2)
+  })
+
+  it('reads callTotals of a server-shaped assistant turn', () => {
+    const t = turnTotalsOf(SERVER_TURN)
+    expect(t).not.toBeNull()
+    expect(t?.calls).toBe(3)
+    expect(t?.costUsd).toBeCloseTo(0.06)
+    expect(t?.inputTokens).toBe(3000)
+    expect(t?.outputTokens).toBe(300)
+    expect(t?.durationMs).toBe(4500)
+  })
+})
+
+describe('getSpend and listSpendItems through fetch', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function jsonResponse(body: unknown): Response {
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+
+  it('normalizes the fetched server JSON', async () => {
+    const fn = vi.fn((url: string) =>
+      Promise.resolve(jsonResponse(url.startsWith('/room/spend/items') ? SERVER_ITEMS : SERVER_SPEND)),
+    )
+    vi.stubGlobal('fetch', fn)
+
+    const spend = await getSpend({ from: '2026-05-04', to: '2026-05-06', group: 'day' })
+    const items = await listSpendItems({ from: '2026-05-04', to: '2026-05-06', limit: 50 })
+
+    const urls = fn.mock.calls.map((c) => parse(String(c[0])))
+    expect(urls[0].pathname).toBe('/room/spend')
+    expect(urls[0].searchParams.get('group')).toBe('day')
+    expect(urls[1].pathname).toBe('/room/spend/items')
+    expect(urls[1].searchParams.get('limit')).toBe('50')
+
+    const periods = normalizePeriods(spend)
+    const day = periods.find((p) => p.key === '2026-05-04')
+    expect(day?.room.costUsd).toBeCloseTo(0.1)
+    expect(day?.runs.costUsd).toBeCloseTo(0.5)
+    expect(normalizeTotals(spend.total).costUsd).toBeCloseTo(0.65)
+
+    const list = items.items ?? []
+    expect(list).toHaveLength(2)
+    expect(list.map(isComputedCost)).toEqual([false, true])
+    expect(nextOffset(items, 0, 50)).toBeNull()
   })
 })
