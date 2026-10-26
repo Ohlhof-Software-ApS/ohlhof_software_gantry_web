@@ -41,6 +41,13 @@ const DIFF_STYLES: Record<'add' | 'del' | 'hunk' | 'ctx', string> = {
   ctx: 'text-fg',
 }
 
+// A code-like block (diff, content, command line, argv, output): verbatim, scrolls horizontally inside itself, never widens the page.
+const CODE_BLOCK =
+  'block w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain whitespace-pre [overflow-wrap:normal] rounded-control border border-border bg-surface-muted p-2 font-mono text-xs leading-relaxed text-fg'
+
+const ACTION_BUTTON =
+  'inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-control px-3 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none'
+
 const EMPTY_HINT = 'Voices propose actions here; nothing runs until you approve.'
 
 function messageOf(err: unknown): string {
@@ -59,9 +66,9 @@ function WriteFileView({ action }: { action: RoomAction }) {
   if (!target) return null
   const content = typeof action.params?.content === 'string' ? action.params.content : ''
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <code className="min-w-0 font-mono text-xs break-all text-fg">{target.path || '(no path)'}</code>
+        <code className="min-w-0 font-mono text-xs text-fg [overflow-wrap:anywhere]">{target.path || '(no path)'}</code>
         {target.newFile && (
           <span className="rounded-badge border border-info/40 bg-info/10 px-1.5 py-px text-[11px] font-medium text-info">
             new file
@@ -69,19 +76,17 @@ function WriteFileView({ action }: { action: RoomAction }) {
         )}
       </div>
       {target.diff ? (
-        <pre className="max-h-80 overflow-auto rounded-control border border-border bg-surface-muted p-2 font-mono text-xs whitespace-pre">
-          {target.diff.split('\n').map((line, i) => (
-            <span key={i} className={`block ${DIFF_STYLES[diffLineClass(line)]}`}>
-              {line === '' ? ' ' : line}
-            </span>
-          ))}
+        <pre className={CODE_BLOCK}>
+          <span className="inline-block min-w-full">
+            {target.diff.split('\n').map((line, i) => (
+              <span key={i} className={`block ${DIFF_STYLES[diffLineClass(line)]}`}>
+                {line === '' ? ' ' : line}
+              </span>
+            ))}
+          </span>
         </pre>
       ) : (
-        content && (
-          <pre className="max-h-80 overflow-auto rounded-control border border-border bg-surface-muted p-2 font-mono text-xs whitespace-pre-wrap break-all text-fg">
-            {content}
-          </pre>
-        )
+        content && <pre className={CODE_BLOCK}>{content}</pre>
       )}
     </div>
   )
@@ -94,7 +99,7 @@ function CommandView({ action }: { action: RoomAction }) {
   const dangerous = isDangerous(action)
   const pattern = typeof action.params?.matchedPattern === 'string' ? action.params.matchedPattern : ''
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       {dangerous && (
         <span
           title={pattern ? `matches deny pattern ${pattern}` : 'matches a deny pattern'}
@@ -104,10 +109,8 @@ function CommandView({ action }: { action: RoomAction }) {
           dangerous
         </span>
       )}
-      <pre className="overflow-x-auto rounded-control border border-border bg-surface-muted p-2 font-mono text-xs whitespace-pre-wrap break-all text-fg">
-        {line || '(empty)'}
-      </pre>
-      {cwd && <span className="font-mono text-xs break-all text-fg-subtle">in {cwd}</span>}
+      <pre className={CODE_BLOCK}>{line || '(empty)'}</pre>
+      {cwd && <span className="min-w-0 font-mono text-xs text-fg-subtle [overflow-wrap:anywhere]">in {cwd}</span>}
     </div>
   )
 }
@@ -190,7 +193,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
       )
   } else {
     body = (
-      <ul className="flex flex-col gap-2">
+      <ul className="flex min-w-0 flex-col gap-2">
         {visible.map((a) => {
           const state = displayState(a)
           const buttons = allowedButtons(a)
@@ -200,7 +203,10 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
           const params = Object.entries(a.params ?? {})
           const argv = a.argv ?? []
           return (
-            <li key={a.id} className="flex flex-col gap-2 rounded-card border border-border bg-surface p-3 text-sm">
+            <li
+              key={a.id}
+              className="flex max-w-full min-w-0 flex-col gap-2 rounded-card border border-border bg-surface p-3 text-sm"
+            >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="font-mono text-xs text-fg-subtle">#{a.id}</span>
                 <span className="font-medium text-fg">{a.kind}</span>
@@ -210,7 +216,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
                 <span className="ml-auto min-w-0 truncate font-mono text-xs text-fg-subtle">{a.roomId}</span>
               </div>
               {(a.proposedAt || a.executedAt || a.rejectedAt) && (
-                <div className="flex flex-wrap gap-x-3 text-xs text-fg-subtle">
+                <div className="flex min-w-0 flex-wrap gap-x-3 text-xs text-fg-subtle">
                   {a.proposedAt && <span>proposed {formatTime(a.proposedAt)}</span>}
                   {a.executedAt && <span>executed {formatTime(a.executedAt)}</span>}
                   {a.rejectedAt && <span>rejected {formatTime(a.rejectedAt)}</span>}
@@ -219,11 +225,11 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
               {isWrite && <WriteFileView action={a} />}
               {isCommand && <CommandView action={a} />}
               {!isWrite && !isCommand && params.length > 0 && (
-                <div className="flex flex-wrap gap-1">
+                <div className="flex min-w-0 flex-wrap gap-1">
                   {params.map(([k, v]) => (
                     <span
                       key={k}
-                      className="rounded-badge bg-surface-muted px-1.5 font-mono text-xs break-all text-fg-muted"
+                      className="min-w-0 rounded-badge bg-surface-muted px-1.5 font-mono text-xs text-fg-muted [overflow-wrap:anywhere]"
                     >
                       {k}={String(v)}
                     </span>
@@ -231,63 +237,64 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
                 </div>
               )}
               {!isWrite && !isCommand && (
-                <div className="flex flex-col gap-1">
+                <div className="flex min-w-0 flex-col gap-1">
                   <span className="text-xs text-fg-subtle">argv</span>
-                  <div className="flex flex-wrap gap-1">
-                    {argv.map((arg, i) => (
-                      <code
-                        key={i}
-                        className="rounded-badge border border-border bg-surface-muted px-1.5 font-mono text-xs whitespace-pre-wrap break-all text-fg"
-                      >
-                        {arg}
-                      </code>
-                    ))}
-                    {argv.length === 0 && <span className="text-xs text-fg-subtle">(empty)</span>}
+                  <div className={CODE_BLOCK}>
+                    {argv.length === 0 ? (
+                      <span className="text-fg-subtle">(empty)</span>
+                    ) : (
+                      <span className="flex w-max flex-nowrap gap-1">
+                        {argv.map((arg, i) => (
+                          <code
+                            key={i}
+                            className="shrink-0 rounded-badge border border-border bg-surface px-1.5 whitespace-pre"
+                          >
+                            {arg}
+                          </code>
+                        ))}
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
               {showsOutput(state) && (
-                <div className="flex flex-col gap-1">
-                  <div className="flex flex-wrap gap-x-3 text-xs">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <div className="flex min-w-0 flex-wrap gap-x-3 text-xs">
                     {a.exitCode !== null && a.exitCode !== undefined && (
                       <span className={a.exitCode === 0 ? 'text-success' : 'font-semibold text-danger'}>
                         exit {a.exitCode}
                       </span>
                     )}
-                    {a.error && <span className="break-all text-danger">error: {a.error}</span>}
+                    {a.error && <span className="min-w-0 text-danger [overflow-wrap:anywhere]">error: {a.error}</span>}
                   </div>
-                  {a.outputTail && (
-                    <pre className="max-h-64 overflow-auto rounded-control border border-border bg-surface-muted p-2 font-mono text-xs whitespace-pre-wrap break-all text-fg">
-                      {a.outputTail}
-                    </pre>
-                  )}
+                  {a.outputTail && <pre className={CODE_BLOCK}>{a.outputTail}</pre>}
                 </div>
               )}
               {cardErrors[a.id] && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-control border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs text-danger"
+                  className="flex min-w-0 items-start gap-2 rounded-control border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-xs text-danger"
                 >
                   <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                  <span className="min-w-0 flex-1 break-words">{cardErrors[a.id]}</span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{cardErrors[a.id]}</span>
                   <button
                     type="button"
                     onClick={() => dismissCardError(a.id)}
                     aria-label="Dismiss"
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-control hover:bg-danger/10"
+                    className="-my-2 -mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-control hover:bg-danger/10"
                   >
                     <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                   </button>
                 </div>
               )}
               {buttons.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div className="flex min-w-0 flex-wrap gap-2 pt-1">
                   {buttons.includes('approve') && (
                     <button
                       type="button"
                       disabled={busy !== undefined}
                       onClick={() => void decide(a, 'approve')}
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control bg-success px-3 text-sm font-medium text-bg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
+                      className={`${ACTION_BUTTON} bg-success text-bg hover:opacity-90`}
                     >
                       {busy === 'approve' ? (
                         <LoaderCircle className="h-4 w-4 animate-spin" strokeWidth={1.75} aria-hidden="true" />
@@ -302,7 +309,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
                       type="button"
                       disabled={busy !== undefined}
                       onClick={() => void decide(a, 'confirm')}
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control bg-danger px-3 text-sm font-medium text-bg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
+                      className={`${ACTION_BUTTON} bg-danger text-bg hover:opacity-90`}
                     >
                       {busy === 'confirm' ? (
                         <LoaderCircle className="h-4 w-4 animate-spin" strokeWidth={1.75} aria-hidden="true" />
@@ -317,7 +324,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
                       type="button"
                       disabled={busy !== undefined}
                       onClick={() => void decide(a, 'reject')}
-                      className="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border bg-surface px-3 text-sm font-medium text-fg hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9"
+                      className={`${ACTION_BUTTON} border border-border bg-surface text-fg hover:bg-surface-muted`}
                     >
                       {busy === 'reject' ? (
                         <LoaderCircle className="h-4 w-4 animate-spin" strokeWidth={1.75} aria-hidden="true" />
@@ -337,8 +344,8 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
   }
 
   return (
-    <div className="flex w-full flex-col gap-3 p-3">
-      <div className="flex items-center gap-2">
+    <div className="flex w-full max-w-full min-w-0 flex-col gap-3 p-3">
+      <div className="flex min-w-0 items-center gap-2">
         <h2 className="flex-1 text-sm font-semibold text-fg">
           Actions <span className="font-normal text-fg-subtle tabular-nums">{data ? visible.length : ''}</span>
         </h2>
@@ -347,7 +354,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
           onClick={refresh}
           aria-label="Refresh actions"
           title="Refresh"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg"
         >
           <RotateCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} aria-hidden="true" />
         </button>
@@ -356,7 +363,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
       <div
         role="group"
         aria-label="Filter actions"
-        className="flex gap-0.5 overflow-x-auto rounded-control border border-border bg-surface-muted p-0.5"
+        className="flex max-w-full min-w-0 gap-0.5 overflow-x-auto overscroll-x-contain rounded-control border border-border bg-surface-muted p-0.5"
       >
         {FILTERS.map((f) => {
           const active = filter === f
@@ -366,7 +373,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
               type="button"
               onClick={() => setFilter(f)}
               aria-pressed={active}
-              className={`min-h-10 shrink-0 rounded-control px-2.5 text-xs capitalize md:min-h-8 ${
+              className={`min-h-10 shrink-0 rounded-control px-2.5 text-xs capitalize ${
                 active ? 'bg-surface font-medium text-fg shadow-sm ring-1 ring-border' : 'text-fg-muted hover:text-fg'
               }`}
             >
@@ -377,13 +384,13 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
       </div>
 
       {roomId && (
-        <div className="flex items-center gap-2 text-xs text-fg-subtle">
-          <span>Scope</span>
+        <div className="flex min-w-0 items-center gap-2 text-xs text-fg-subtle">
+          <span className="shrink-0">Scope</span>
           <button
             type="button"
             onClick={() => setScope((s) => (s === 'all' ? 'room' : 'all'))}
             aria-pressed={scope === 'room'}
-            className={`inline-flex min-h-8 items-center rounded-full border px-2.5 text-xs ${
+            className={`inline-flex min-h-10 min-w-0 items-center rounded-full border px-3 text-xs [overflow-wrap:anywhere] ${
               scope === 'room'
                 ? 'border-accent/40 bg-accent-soft font-medium text-accent'
                 : 'border-border bg-surface text-fg-muted hover:text-fg'
@@ -397,7 +404,7 @@ export function ActionQueue({ roomId, onDecided, onCount }: ActionQueueProps) {
       {data && error && (
         <div
           role="status"
-          className="flex items-center gap-2 rounded-control bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+          className="flex min-w-0 items-center gap-2 rounded-control bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
         >
           <TriangleAlert className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate" title={error}>
