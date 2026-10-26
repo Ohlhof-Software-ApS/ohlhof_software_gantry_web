@@ -38,6 +38,7 @@ import SpendPanel from './components/SpendPanel'
 import { StatusBoard } from './components/StatusBoard'
 import ThemeToggle from './components/ThemeToggle'
 import { usePolling } from './hooks/usePolling'
+import { useRoomChats } from './hooks/useRoomChats'
 import { badgeState, badgeTitle } from './lib/countBadge'
 import { reduceBanner } from './lib/errorBanner'
 import type { BannerEvent, BannerState } from './lib/errorBanner'
@@ -138,6 +139,9 @@ function App() {
   const [reportedCounts, setReportedCounts] = useState<Partial<Record<SidePanel, number>>>({})
   const loadSeq = useRef(0)
 
+  const chats = useRoomChats(GENERAL_ROOM_ID)
+  const selectChatRoom = chats.selectRoom
+
   const referenceApi = useMemo(() => ({ open: (ref: ProvenanceRef) => setReferenceRef(ref) }), [])
 
   const dispatchBanner = useCallback((event: BannerEvent) => {
@@ -158,6 +162,11 @@ function App() {
   useEffect(() => {
     writePanelCollapsed(uiStorage(), panelCollapsed)
   }, [panelCollapsed])
+
+  // The chat state follows the selected room once it is known (and again after a sign-in); loads only what that room lacks.
+  useEffect(() => {
+    selectChatRoom(selectedRoomId)
+  }, [selectedRoomId, authVersion, selectChatRoom])
 
   const loadRooms = useCallback((): Promise<void> => {
     const seq = ++loadSeq.current
@@ -247,6 +256,7 @@ function App() {
 
   function selectRoom(id: string) {
     dispatchBanner({ type: 'roomSwitch', roomId: id })
+    chats.selectRoom(id)
     setSelectedRoomId(id)
     setDrawerOpen(false)
     setSearchOpen(false)
@@ -389,7 +399,7 @@ function App() {
           <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-surface md:flex">{roomList}</aside>
 
           <main className={`${panelVisibleMobile ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col md:flex`}>
-            <ChatPanel key={`${selectedRoomId}-${authVersion}`} roomId={selectedRoomId} />
+            <ChatPanel key={authVersion} roomId={selectedRoomId} chats={chats} />
           </main>
 
           <section
