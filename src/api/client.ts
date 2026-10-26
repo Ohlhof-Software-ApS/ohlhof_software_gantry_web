@@ -10,6 +10,9 @@ import type {
   DraftResponse,
   HealthResponse,
   InboxResponse,
+  ManualTaskState,
+  ManualTaskStateResponse,
+  ManualTasksResponse,
   PostTurnRequest,
   RoomsResponse,
   SearchResponse,
@@ -290,6 +293,16 @@ export function draftEscalation(escId: string, room?: string): Promise<DraftResp
 /** POST /room/inbox/`escId`/answer: only proposes an answer action, never executes it. */
 export function answerEscalation(escId: string, answer: AnswerRequest): Promise<AnswerResponse> {
   return request<AnswerResponse>('POST', `/inbox/${seg(escId)}/answer`, { body: answer })
+}
+
+/** GET /room/manual-tasks: the manual tasks collected from finished runs. */
+export function listManualTasks(): Promise<ManualTasksResponse> {
+  return request<ManualTasksResponse>('GET', '/manual-tasks')
+}
+
+/** POST /room/manual-tasks/`id`/state: marks a task open, done or dismissed. */
+export function setManualTaskState(id: number | string, state: ManualTaskState): Promise<ManualTaskStateResponse> {
+  return request<ManualTaskStateResponse>('POST', `/manual-tasks/${seg(id)}/state`, { body: { state } })
 }
 
 /** GET /room/actions: actions newest first, optionally filtered by room and status. */

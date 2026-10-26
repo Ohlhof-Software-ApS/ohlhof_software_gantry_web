@@ -201,10 +201,16 @@ export interface DraftRequest {
   room?: string
 }
 
-/** POST /room/inbox/`escId`/draft response. */
+/** POST /room/inbox/`escId`/draft response; newer servers add the structured parts (draft then equals answerText). */
 export interface DraftResponse {
   escalationId: string
   draft: string
+  /** Exactly the text for gantry answer. */
+  answerText?: string
+  /** The preselected option id (missing, empty or null when none). */
+  option?: string | null
+  /** The lead's markdown reasoning, already stored as a turn in the room conversation. */
+  reasoning?: string
 }
 
 /** POST /room/inbox/`escId`/answer body (text or option required). */
@@ -217,6 +223,39 @@ export interface AnswerRequest {
 /** POST /room/inbox/`escId`/answer response; the action is only proposed and does not execute. */
 export interface AnswerResponse {
   action: RoomAction
+}
+
+/** The states a manual task from a finished run can have. */
+export const MANUAL_TASK_STATES = ['open', 'done', 'dismissed'] as const
+
+/** One manual task state. */
+export type ManualTaskState = (typeof MANUAL_TASK_STATES)[number]
+
+/** One manual task collected from a finished run, kept until Frank marks it done or dismisses it. */
+export interface ManualTask {
+  id: number
+  runId: string
+  kind: string
+  target: string
+  text: string
+  state: ManualTaskState
+  created?: string
+  updated?: string
+}
+
+/** GET /room/manual-tasks response. */
+export interface ManualTasksResponse {
+  tasks: ManualTask[]
+}
+
+/** POST /room/manual-tasks/`id`/state body. */
+export interface ManualTaskStateRequest {
+  state: ManualTaskState
+}
+
+/** POST /room/manual-tasks/`id`/state response. */
+export interface ManualTaskStateResponse {
+  task: ManualTask
 }
 
 /** The action kinds a voice or Frank may propose. */

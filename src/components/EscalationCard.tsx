@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Check, LoaderCircle, Send, Sparkles, Star, TriangleAlert } from 'lucide-react'
 import { answerEscalation, draftEscalation } from '../api/client'
 import type { AnswerRequest, InboxEscalation, RoomAction } from '../api/types'
+import { draftFormFromResponse, hasDraftReasoning } from '../lib/draftForm'
 
 const RED = 'bg-red-100 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-900'
 const ORANGE =
@@ -48,7 +49,7 @@ export type EscalationCardProps = {
   onSubmitted?: (action: RoomAction) => void
 }
 
-/** One waiting escalation: run, class, question, context, option chips and recommendation, with lead draft and answer proposal. */
+/** One waiting escalation: run, class, question, context, option chips and recommendation, with lead draft (answer text only, option preselected) and answer proposal. */
 export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProps) {
   const options = Array.isArray(item.options) ? item.options : []
   const recommended = options.find((o) => o.id === item.recommendation) ?? null
@@ -59,6 +60,7 @@ export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProp
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submittedAction, setSubmittedAction] = useState<RoomAction | null>(null)
+  const [reasoningAdded, setReasoningAdded] = useState(false)
   const busyRef = useRef(false)
 
   const pending = drafting || submitting
@@ -72,7 +74,14 @@ export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProp
     setError(null)
     try {
       const res = await draftEscalation(item.id, roomId)
-      setText(res.draft ?? '')
+      const form = draftFormFromResponse(
+        res,
+        option,
+        options.map((o) => o.id),
+      )
+      setText(form.text)
+      setOption(form.option)
+      setReasoningAdded(hasDraftReasoning(form))
     } catch (err) {
       setError(messageOf(err))
     } finally {
@@ -194,6 +203,7 @@ export function EscalationCard({ item, roomId, onSubmitted }: EscalationCardProp
         placeholder="Answer text (optional when an option is picked)"
         className="w-full resize-y rounded-control border border-border bg-bg px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none disabled:opacity-60"
       />
+      {reasoningAdded && <p className="text-xs text-fg-muted">Lead's reasoning was added to the conversation.</p>}
 
       <div className="flex flex-wrap gap-2">
         <button
