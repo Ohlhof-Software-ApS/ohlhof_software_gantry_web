@@ -3,6 +3,7 @@ import { Inbox, RotateCw, TriangleAlert } from 'lucide-react'
 import { getInbox } from '../api/client'
 import type { InboxEscalation, RoomAction } from '../api/types'
 import EscalationCard from './EscalationCard'
+import ManualTaskList from './ManualTaskList'
 import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
 
 function messageOf(err: unknown): string {
@@ -17,7 +18,7 @@ export type InboxPanelProps = {
   onCount?: (n: number) => void
 }
 
-/** Lists the waiting Gantry escalations; answers are only proposed as actions that still need approval. */
+/** Lists the open manual tasks of finished runs and the waiting Gantry escalations; answers are only proposed as actions that still need approval. */
 export function InboxPanel({ roomId, refreshKey = 0, onAnswered, onCount }: InboxPanelProps) {
   const [items, setItems] = useState<InboxEscalation[] | null>(null)
   const [loading, setLoading] = useState(false)
@@ -70,42 +71,45 @@ export function InboxPanel({ roomId, refreshKey = 0, onAnswered, onCount }: Inbo
     )
 
   return (
-    <div className="flex w-full flex-col gap-3 p-3">
-      <div className="flex items-center gap-2">
-        <h2 className="flex-1 text-sm font-semibold text-fg">
-          Waiting escalations{' '}
-          <span className="font-normal text-fg-subtle tabular-nums">{items ? items.length : ''}</span>
-        </h2>
-        <button
-          type="button"
-          onClick={retry}
-          disabled={loading}
-          aria-label="Refresh inbox"
-          title="Refresh"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg disabled:cursor-not-allowed"
-        >
-          <RotateCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      </div>
-      {items !== null && error && (
-        <div
-          role="status"
-          className="flex items-center gap-2 rounded-control bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
-        >
-          <TriangleAlert className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate" title={error}>
-            Refresh failed - showing the last loaded inbox
-          </span>
+    <div className="flex w-full min-w-0 flex-col gap-4 p-3">
+      <ManualTaskList refreshKey={refreshKey} />
+      <div className="flex min-w-0 flex-col gap-3">
+        <div className="flex items-center gap-2">
+          <h2 className="flex-1 text-sm font-semibold text-fg">
+            Waiting escalations{' '}
+            <span className="font-normal text-fg-subtle tabular-nums">{items ? items.length : ''}</span>
+          </h2>
           <button
             type="button"
             onClick={retry}
-            className="shrink-0 rounded-control px-1 font-medium underline underline-offset-2 hover:opacity-80"
+            disabled={loading}
+            aria-label="Refresh inbox"
+            title="Refresh"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg disabled:cursor-not-allowed"
           >
-            Retry
+            <RotateCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
-      )}
-      {body}
+        {items !== null && error && (
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-control bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+          >
+            <TriangleAlert className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate" title={error}>
+              Refresh failed - showing the last loaded inbox
+            </span>
+            <button
+              type="button"
+              onClick={retry}
+              className="shrink-0 rounded-control px-1 font-medium underline underline-offset-2 hover:opacity-80"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {body}
+      </div>
     </div>
   )
 }
