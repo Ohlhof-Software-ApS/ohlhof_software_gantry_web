@@ -1,6 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState, useEffect } from 'react'
-import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
-import { ArrowDown, ImagePlus, LoaderCircle, MessagesSquare, Send, Square, TriangleAlert, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent, ClipboardEvent } from 'react'
+import { ArrowDown, LoaderCircle, MessagesSquare, TriangleAlert, X } from 'lucide-react'
 import { MAX_IMAGES_PER_TURN } from '../api/client'
 import type { Turn } from '../api/types'
 import type { PendingCard, RoomChats } from '../hooks/useRoomChats'
@@ -8,10 +8,12 @@ import { INITIAL_AUTO_SCROLL, NEAR_BOTTOM_PX, isAtBottom, reduceAutoScroll, rest
 import type { AutoScrollEvent, AutoScrollState, ScrollMetrics } from '../lib/autoScroll'
 import { addImages, base64FromDataUrl, imagesAfterStreamStart } from '../lib/composerImages'
 import type { ComposerImage } from '../lib/composerImages'
-import { composerKeyAction, isTouchDevice } from '../lib/composerKeys'
+import { isTouchDevice } from '../lib/composerKeys'
 import { groupProvenance } from '../lib/provenanceGroups'
 import AnswerMeta from './AnswerMeta'
 import AnswerText from './AnswerText'
+import Composer from './Composer'
+import type { ComposerApi } from './Composer'
 import ErrorBanner from './ErrorBanner'
 import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
 import TurnView, { voiceMeta } from './TurnView'
@@ -19,7 +21,6 @@ import VoiceSelector from './VoiceSelector'
 
 const INVITE_PROMPT = 'Please weigh in on the conversation so far from your perspective.'
 
-const MAX_TEXTAREA_PX = 192
 const SAVE_SCROLL_DELAY_MS = 200
 // Saved for a room scrolled to the bottom; restoreScrollTop clamps it to the bottom.
 const BOTTOM = Number.MAX_SAFE_INTEGER
@@ -70,14 +71,27 @@ function phaseText(c: PendingCard, label: string): string {
   }
 }
 
+// The finished turns of a room; memoised so keystrokes and stream events skip it while the turns reference is unchanged.
+const ConversationList = memo(function ConversationList({ turns }: { turns: Turn[] }) {
+  return (
+    <>
+      {turns.map((t) => (
+        <TurnView key={t.id} turn={t} />
+      ))}
+    </>
+  )
+})
+
 // The pending answer card: in-progress state while streaming, then errors and problems until dismissed; warnings go to the meta row.
-function PendingAnswerCard({ card, onDismiss }: { card: PendingCard; onDismiss: () => void }) {
+const PendingAnswerCard = memo(function PendingAnswerCard({ card, onDismiss }: { card: PendingCard; onDismiss: () => void }) {
   const meta = voiceMeta(card.answer?.voice || card.voice)
   const Icon = meta.Icon
   const active = !card.finished
   const failed = !!card.error || card.problems.length > 0
   const leftBorder = active ? meta.border : failed ? 'border-l-danger' : meta.border
   const ring = active ? 'ring-2 ring-accent/30' : failed ? 'ring-1 ring-danger/30' : ''
+  const answerContent = card.answer?.content ?? ''
+  const groups = useMemo(() => groupProvenance(answerContent), [answerContent])
 
   let status: string
   if (active) status = phaseText(card, meta.label)
@@ -167,10 +181,10 @@ function PendingAnswerCard({ card, onDismiss }: { card: PendingCard; onDismiss: 
         </ul>
       )}
 
-      <AnswerMeta groups={groupProvenance(card.answer?.content ?? '')} warnings={card.warnings} />
+      <AnswerMeta groups={groups} warnings={card.warnings} />
     </article>
   )
-}
+})
 
 /** Props of the chat panel: the selected room and the per-room chat state held in App. */
 export type ChatPanelProps = { roomId: string; chats: RoomChats }
@@ -179,12 +193,13 @@ export type ChatPanelProps = { roomId: string; chats: RoomChats }
 export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
   const turnsState = chats.turnsOf(roomId)
   const voicesState = chats.voicesOf(roomId)
-  const draft = chats.draftOf(roomId)
+  const committedDraft = chats.draftOf(roomId)
   const card = chats.cardOf(roomId)
   const streaming = chats.streaming(roomId)
   const voice = chats.voiceFor(roomId)
   const savedTop = chats.scrollOf(roomId)
-  const { saveScroll } = chats
+  const errorMessage = chats.errorOf(roomId)
+  const { saveScroll, send, setVoice, dismissCard, dismissError, stop, setDraft, loadTurns, loadVoices } = chats
   const turns = turnsState.turns
 
   const [images, setImages] = useState<ComposerImage[]>([])
@@ -192,8 +207,6 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
   const [showJump, setShowJump] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const imagesRef = useRef<ComposerImage[]>([])
   const imageSeq = useRef(0)
   const autoRef = useRef<AutoScrollState>(INITIAL_AUTO_SCROLL)
@@ -201,6 +214,7 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
   const restorePending = useRef(true)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const roomIdRef = useRef(roomId)
+  const composerApiRef = useRef<ComposerApi | null>(null)
 
   const isTouch = useMemo(detectTouch, [])
 
@@ -209,12 +223,12 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
   }, [images])
 
   // Runs one event through the tested follow-or-hold reducer and mirrors the pill state.
-  function applyAuto(event: AutoScrollEvent): AutoScrollState {
+  const applyAuto = useCallback((event: AutoScrollEvent): AutoScrollState => {
     const next = reduceAutoScroll(autoRef.current, event)
     autoRef.current = next
     setShowJump(next.showJump)
     return next
-  }
+  }, [])
 
   useLayoutEffect(() => {
     roomIdRef.current = roomId
@@ -251,13 +265,6 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, turns, card, ready])
 
-  useEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_PX)}px`
-  }, [draft])
-
   function onScroll() {
     const el = scrollRef.current
     if (!el) return
@@ -278,7 +285,7 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
     applyAuto({ type: 'jump' })
   }
 
-  async function addFiles(files: File[]) {
+  const addFiles = useCallback(async (files: File[]) => {
     if (files.length === 0) return
     const candidates: ComposerImage[] = files.map((f) => ({
       id: ++imageSeq.current,
@@ -309,67 +316,75 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
     }
     if (read.length > 0) setImages((prev) => addImages(prev, read).images)
     setImageNote(refusals.length > 0 ? `Not attached: ${refusals.join('; ')}` : null)
-  }
+  }, [])
 
-  function onFilesPicked(e: ChangeEvent<HTMLInputElement>) {
-    const files = e.target.files ? Array.from(e.target.files) : []
-    e.target.value = ''
-    void addFiles(files)
-  }
+  const onFilesPicked = useCallback(
+    (e: ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : []
+      e.target.value = ''
+      void addFiles(files)
+    },
+    [addFiles],
+  )
 
-  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
-    if (files.length === 0) return
-    e.preventDefault()
-    void addFiles(files)
-  }
+  const onPaste = useCallback(
+    (e: ClipboardEvent<HTMLTextAreaElement>) => {
+      const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
+      if (files.length === 0) return
+      e.preventDefault()
+      void addFiles(files)
+    },
+    [addFiles],
+  )
 
   function removeImage(id: number) {
     setImages((prev) => prev.filter((i) => i.id !== id))
   }
 
-  function doSend(prompt: string, voiceId: string) {
-    if (!prompt.trim() || streaming) return
-    const sent = images
-    const sendingRoom = roomId
-    applyAuto({ type: 'jump' })
-    void chats.send(roomId, prompt, voiceId, sent, () => {
-      if (roomIdRef.current !== sendingRoom || sent.length === 0) return
-      setImages((prev) => imagesAfterStreamStart(prev, sent))
-      setImageNote(null)
-    })
-  }
+  const doSend = useCallback(
+    (prompt: string, voiceId: string) => {
+      if (!prompt.trim() || streaming) return
+      const sent = imagesRef.current
+      const sendingRoom = roomId
+      applyAuto({ type: 'jump' })
+      void send(sendingRoom, prompt, voiceId, sent, () => {
+        if (roomIdRef.current !== sendingRoom || sent.length === 0) return
+        setImages((prev) => imagesAfterStreamStart(prev, sent))
+        setImageNote(null)
+      })
+    },
+    [streaming, roomId, applyAuto, send],
+  )
 
-  function invite(v: string) {
-    chats.setVoice(roomId, v)
-    doSend(draft.trim() ? draft : INVITE_PROMPT, v)
-  }
+  const onComposerSend = useCallback((text: string) => doSend(text, voice), [doSend, voice])
 
-  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    const action = composerKeyAction(
-      {
-        key: e.key,
-        metaKey: e.metaKey,
-        ctrlKey: e.ctrlKey,
-        shiftKey: e.shiftKey,
-        isComposing: e.nativeEvent.isComposing,
-      },
-      isTouch,
-    )
-    if (action === 'send') {
-      e.preventDefault()
-      doSend(draft, voice)
-    }
-  }
+  const invite = useCallback(
+    (v: string) => {
+      setVoice(roomId, v)
+      const text = composerApiRef.current?.commitNow() ?? ''
+      doSend(text.trim() ? text : INVITE_PROMPT, v)
+    },
+    [setVoice, roomId, doSend],
+  )
 
-  const pendingUserTurn: Turn | null =
-    card && !card.finished
-      ? { id: -1, roomId, role: 'user', voice: '', model: '', content: card.prompt, created: card.created }
-      : null
+  const onSelectVoice = useCallback((v: string) => setVoice(roomId, v), [setVoice, roomId])
+  const onDismissError = useCallback(() => dismissError(roomId), [dismissError, roomId])
+  const onDismissCard = useCallback(() => dismissCard(roomId), [dismissCard, roomId])
+  const onStop = useCallback(() => stop(roomId), [stop, roomId])
+
+  const pendingPrompt = card && !card.finished ? card.prompt : null
+  const pendingCreated = card ? card.created : ''
+  const pendingUserTurn: Turn | null = useMemo(
+    () =>
+      pendingPrompt === null
+        ? null
+        : { id: -1, roomId, role: 'user', voice: '', model: '', content: pendingPrompt, created: pendingCreated },
+    [pendingPrompt, pendingCreated, roomId],
+  )
 
   const selectedLabel = voiceMeta(voice).label
   const attachFull = images.length >= MAX_IMAGES_PER_TURN
-  const reloadTurns = () => void chats.loadTurns(roomId, 'initial')
+  const reloadTurns = () => void loadTurns(roomId, 'initial')
 
   let listState = null
   if (turns.length === 0 && !card) {
@@ -385,7 +400,7 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ErrorBanner message={chats.errorOf(roomId)} onDismiss={() => chats.dismissError(roomId)} />
+      <ErrorBanner message={errorMessage} onDismiss={onDismissError} />
 
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
@@ -396,11 +411,9 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
           <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3 px-3 py-4 md:px-6">
             {listState}
             {turnsState.error && turns.length > 0 && <ErrorState message={turnsState.error} onRetry={reloadTurns} />}
-            {turns.map((t) => (
-              <TurnView key={t.id} turn={t} />
-            ))}
+            <ConversationList turns={turns} />
             {pendingUserTurn && <TurnView turn={pendingUserTurn} />}
-            {card && <PendingAnswerCard card={card} onDismiss={() => chats.dismissCard(roomId)} />}
+            {card && <PendingAnswerCard card={card} onDismiss={onDismissCard} />}
           </div>
         </div>
         {showJump && (
@@ -425,7 +438,7 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
               </span>
               <button
                 type="button"
-                onClick={() => void chats.loadVoices(roomId)}
+                onClick={() => void loadVoices(roomId)}
                 className="min-h-8 shrink-0 rounded-control px-1 font-medium underline underline-offset-2 hover:opacity-80"
               >
                 Retry
@@ -467,65 +480,25 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
           <VoiceSelector
             voices={voicesState.voices}
             selected={voice}
-            onSelect={(v) => chats.setVoice(roomId, v)}
+            onSelect={onSelectVoice}
             onInvite={invite}
             disabled={streaming}
           />
-          <div className="flex min-w-0 items-end gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              multiple
-              hidden
-              onChange={onFilesPicked}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={streaming || attachFull}
-              aria-label="Attach images"
-              title={attachFull ? `At most ${MAX_IMAGES_PER_TURN} images per turn` : 'Attach images (PNG, JPEG, WebP, max 5 MB)'}
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-control border border-border bg-surface text-fg-muted hover:bg-surface-muted hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <ImagePlus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-            <textarea
-              ref={textareaRef}
-              value={draft}
-              onChange={(e) => chats.setDraft(roomId, e.target.value)}
-              onKeyDown={onKeyDown}
-              onPaste={onPaste}
-              rows={1}
-              enterKeyHint="enter"
-              aria-label={`Message to ${selectedLabel}`}
-              placeholder={isTouch ? `Ask ${selectedLabel}…` : `Ask ${selectedLabel}… (⌘/Ctrl+Enter to send)`}
-              className="min-h-10 min-w-0 flex-1 resize-none rounded-control border border-border bg-bg px-3 py-2 text-base text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
-            />
-            {streaming ? (
-              <button
-                type="button"
-                onClick={() => chats.stop(roomId)}
-                aria-label="Stop"
-                className="inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-control border border-border bg-surface px-3 text-sm font-medium text-fg hover:bg-surface-muted"
-              >
-                <Square className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                <span className="hidden sm:inline">Stop</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => doSend(draft, voice)}
-                disabled={!draft.trim()}
-                aria-label="Send"
-                title={isTouch ? 'Send' : 'Send (⌘/Ctrl+Enter)'}
-                className="inline-flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-control bg-accent px-3 text-sm font-medium text-accent-fg hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Send className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                <span className="hidden sm:inline">Send</span>
-              </button>
-            )}
-          </div>
+          <Composer
+            key={roomId}
+            roomId={roomId}
+            committedDraft={committedDraft}
+            setDraft={setDraft}
+            onSend={onComposerSend}
+            onStop={onStop}
+            streaming={streaming}
+            isTouch={isTouch}
+            selectedLabel={selectedLabel}
+            attachFull={attachFull}
+            onFilesPicked={onFilesPicked}
+            onPaste={onPaste}
+            apiRef={composerApiRef}
+          />
         </div>
       </div>
     </div>
