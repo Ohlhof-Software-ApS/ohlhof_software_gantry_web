@@ -7,6 +7,7 @@ import { roomProxyConfig } from './src/lib/devProxy.ts'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
+    host: "::",
     proxy: roomProxyConfig(process.env.GANTRY_URL),
   },
 })
