@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { ApiError, getVoices, isUnauthorized, listTurns, postTurn } from '../api/client'
 import type { Turn, TurnEvent, VoiceState } from '../api/types'
 import { GENERAL_ROOM_ID, VOICE_IDS } from '../api/types'
 import { imagesForPost } from '../lib/composerImages'
 import type { ComposerImage } from '../lib/composerImages'
+import { createDraftPersister } from '../lib/draftPersist'
+import type { DraftPersister } from '../lib/draftPersist'
 import { initialRoomChats, isStreaming, reduceRoomChats, roomChat } from '../lib/roomState'
 import type { RoomChatsEvent, RoomChatsState } from '../lib/roomState'
 import { readDraft, readVoice, writeDraft, writeVoice } from '../lib/uiPersist'
@@ -145,7 +147,7 @@ function seedFor(roomId: string): Record<string, { draft?: string; voice?: strin
   return { [roomId]: { draft: readDraft(storage, roomId), voice: readVoice(storage, roomId, VOICE_IDS) } }
 }
 
-/** Holds the per-room chat state (pure roomState reducer), turns, voices and stream controllers keyed by room id. */
+/** Holds the per-room chat state (pure roomState reducer), turns, voices and stream controllers keyed by room id; the returned object is stable until chat data changes. */
 export function useRoomChats(initialRoomId: string = GENERAL_ROOM_ID): RoomChats {
   const [state, dispatch] = useReducer(reducer, initialRoomId, (id: string) =>
     initialRoomChats<PendingCard>(id, seedFor(id)),
@@ -155,6 +157,9 @@ export function useRoomChats(initialRoomId: string = GENERAL_ROOM_ID): RoomChats
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   const stateRef = useRef(state)
+  const turnsRef = useRef(turnsByRoom)
+  const voicesRef = useRef(voicesByRoom)
+  const errorsRef = useRef(errors)
   const controllers = useRef(new Map<string, AbortController>())
   const streamSeq = useRef(0)
   const seeded = useRef(new Set<string>([initialRoomId]))
@@ -162,10 +167,22 @@ export function useRoomChats(initialRoomId: string = GENERAL_ROOM_ID): RoomChats
   const voiceStatus = useRef(new Map<string, LoadStatus>())
   const turnSeq = useRef(new Map<string, number>())
   const voiceSeq = useRef(new Map<string, number>())
+  const persisterRef = useRef<DraftPersister | null>(null)
 
-  useEffect(() => {
-    stateRef.current = state
-  })
+  // Fresh during render so the stable accessors always read the current data.
+  stateRef.current = state
+  turnsRef.current = turnsByRoom
+  voicesRef.current = voicesByRoom
+  errorsRef.current = errors
+
+  const persister = useCallback((): DraftPersister => {
+    if (!persisterRef.current) {
+      persisterRef.current = createDraftPersister({
+        write: (roomId: string, text: string) => writeDraft(uiStorage(), roomId, text),
+      })
+    }
+    return persisterRef.current
+  }, [])
 
   useEffect(() => {
     const map = controllers.current
@@ -174,6 +191,22 @@ export function useRoomChats(initialRoomId: string = GENERAL_ROOM_ID): RoomChats
       map.clear()
     }
   }, [])
+
+  // Pending draft writes are flushed when the page is hidden or closed and on unmount.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onPageHide = () => persister().flush()
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') persister().flush()
+    }
+    window.addEventListener('pagehide', onPageHide)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+      persister().flush()
+    }
+  }, [persister])
 
   const setRoomError = useCallback((roomId: string, message: string | null) => {
     setErrors((e) => {
@@ -247,6 +280,7 @@ export function useRoomChats(initialRoomId: string = GENERAL_ROOM_ID): RoomChats
 
   const selectRoom = useCallback(
     (roomId: string) => {
+      persister().flush()
       ensureSeeded(roomId)
       // A switch only changes the selected id: it never aborts another room's controller,
       // never clears another room's draft, card or scroll and never refetches another room.
@@ -256,13 +290,16 @@ export function useRoomChats(initialRoomId: string = GENERAL_ROOM_ID): RoomChats
       const vs = voiceStatus.current.get(roomId)
       if (vs === undefined || vs === 'error') void loadVoices(roomId)
     },
-    [ensureSeeded, loadTurns, loadVoices],
+    [persister, ensureSeeded, loadTurns, loadVoices],
   )
 
-  const setDraft = useCallback((roomId: string, text: string) => {
-    dispatch({ type: 'setDraft', roomId, text })
-    writeDraft(uiStorage(), roomId, text)
-  }, [])
+  const setDraft = useCallback(
+    (roomId: string, text: string) => {
+      dispatch({ type: 'setDraft', roomId, text })
+      persister().schedule(roomId, text)
+    },
+    [persister],
+  )
 
   const setVoice = useCallback((roomId: string, voice: string) => {
     dispatch({ type: 'setVoice', roomId, voice })
@@ -295,6 +332,9 @@ export function useRoomChats(initialRoomId: string = GENERAL_ROOM_ID): RoomChats
 
       dispatch({ type: 'streamStart', roomId, streamId, card: newCard(voice, text) })
       setDraft(roomId, '')
+      // The cleared draft is the last value persisted for this room; no late timer re-persists the prompt.
+      persister().cancel(roomId)
+      writeDraft(uiStorage(), roomId, '')
       setRoomError(roomId, null)
 
       let started = false
@@ -346,32 +386,68 @@ export function useRoomChats(initialRoomId: string = GENERAL_ROOM_ID): RoomChats
       const card = roomChat(stateRef.current, roomId).card
       if (card && card.finished && !cardNeedsKeeping(card)) dispatch({ type: 'dismissCard', roomId })
     },
-    [loadTurns, loadVoices, setDraft, setRoomError],
+    [persister, loadTurns, loadVoices, setDraft, setRoomError],
   )
 
-  const voiceFor = useCallback((roomId: string) => roomChat(state, roomId).voice || DEFAULT_VOICE, [state])
+  const turnsOf = useCallback((roomId: string) => turnsRef.current[roomId] ?? EMPTY_TURNS, [])
+  const voicesOf = useCallback((roomId: string) => voicesRef.current[roomId] ?? EMPTY_VOICES, [])
+  const draftOf = useCallback((roomId: string) => roomChat(stateRef.current, roomId).draft, [])
+  const cardOf = useCallback((roomId: string) => roomChat(stateRef.current, roomId).card ?? null, [])
+  const streaming = useCallback((roomId: string) => isStreaming(stateRef.current, roomId), [])
+  const scrollOf = useCallback((roomId: string) => roomChat(stateRef.current, roomId).scrollTop ?? null, [])
+  const errorOf = useCallback((roomId: string) => errorsRef.current[roomId] ?? null, [])
+  const dismissError = useCallback((roomId: string) => setRoomError(roomId, null), [setRoomError])
+  const voiceFor = useCallback((roomId: string) => roomChat(stateRef.current, roomId).voice || DEFAULT_VOICE, [])
 
-  return {
-    state,
-    turnsOf: (roomId) => turnsByRoom[roomId] ?? EMPTY_TURNS,
-    voicesOf: (roomId) => voicesByRoom[roomId] ?? EMPTY_VOICES,
-    draftOf: (roomId) => roomChat(state, roomId).draft,
-    cardOf: (roomId) => roomChat(state, roomId).card ?? null,
-    streaming: (roomId) => isStreaming(state, roomId),
-    scrollOf: (roomId) => roomChat(state, roomId).scrollTop ?? null,
-    errorOf: (roomId) => errors[roomId] ?? null,
-    dismissError: (roomId) => setRoomError(roomId, null),
-    selectRoom,
-    setDraft,
-    send,
-    stop,
-    dismissCard,
-    saveScroll,
-    loadTurns,
-    loadVoices,
-    voiceFor,
-    setVoice,
-  }
+  return useMemo<RoomChats>(
+    () => ({
+      state,
+      turnsOf,
+      voicesOf,
+      draftOf,
+      cardOf,
+      streaming,
+      scrollOf,
+      errorOf,
+      dismissError,
+      selectRoom,
+      setDraft,
+      send,
+      stop,
+      dismissCard,
+      saveScroll,
+      loadTurns,
+      loadVoices,
+      voiceFor,
+      setVoice,
+    }),
+    // turnsByRoom, voicesByRoom and errors are read through refs; listing them gives the object a new identity exactly when chat data changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      state,
+      turnsByRoom,
+      voicesByRoom,
+      errors,
+      turnsOf,
+      voicesOf,
+      draftOf,
+      cardOf,
+      streaming,
+      scrollOf,
+      errorOf,
+      dismissError,
+      selectRoom,
+      setDraft,
+      send,
+      stop,
+      dismissCard,
+      saveScroll,
+      loadTurns,
+      loadVoices,
+      voiceFor,
+      setVoice,
+    ],
+  )
 }
 
 export default useRoomChats
