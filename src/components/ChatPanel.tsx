@@ -4,8 +4,8 @@ import { ArrowDown, ImagePlus, LoaderCircle, MessagesSquare, Send, Square, Trian
 import { MAX_IMAGES_PER_TURN } from '../api/client'
 import type { Turn } from '../api/types'
 import type { PendingCard, RoomChats } from '../hooks/useRoomChats'
-import { INITIAL_AUTO_SCROLL, NEAR_BOTTOM_PX, isAtBottom, restoreScrollTop, shouldFollow } from '../lib/autoScroll'
-import type { AutoScrollState, ScrollMetrics } from '../lib/autoScroll'
+import { INITIAL_AUTO_SCROLL, NEAR_BOTTOM_PX, isAtBottom, reduceAutoScroll, restoreScrollTop, shouldFollow } from '../lib/autoScroll'
+import type { AutoScrollEvent, AutoScrollState, ScrollMetrics } from '../lib/autoScroll'
 import { addImages, base64FromDataUrl, imagesAfterStreamStart } from '../lib/composerImages'
 import type { ComposerImage } from '../lib/composerImages'
 import { composerKeyAction, isTouchDevice } from '../lib/composerKeys'
@@ -208,9 +208,12 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
     imagesRef.current = images
   }, [images])
 
-  function setAuto(atBottom: boolean, jump: boolean) {
-    autoRef.current = { ...autoRef.current, atBottom, showJump: jump }
-    setShowJump(jump)
+  // Runs one event through the tested follow-or-hold reducer and mirrors the pill state.
+  function applyAuto(event: AutoScrollEvent): AutoScrollState {
+    const next = reduceAutoScroll(autoRef.current, event)
+    autoRef.current = next
+    setShowJump(next.showJump)
+    return next
   }
 
   useLayoutEffect(() => {
@@ -238,12 +241,12 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
       restorePending.current = false
       el.scrollTop = restoreScrollTop(savedTop, metricsOf(el))
       const atBottom = isAtBottom(metricsOf(el), NEAR_BOTTOM_PX)
-      setAuto(atBottom, false)
+      applyAuto({ type: 'restore', atBottom })
       lastTopRef.current = { roomId, top: atBottom ? BOTTOM : el.scrollTop }
       return
     }
-    if (shouldFollow(autoRef.current)) el.scrollTop = el.scrollHeight
-    else setAuto(false, true)
+    const next = applyAuto({ type: 'content' })
+    if (shouldFollow(next)) el.scrollTop = el.scrollHeight
     // savedTop is read only when a restore is pending after a room switch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, turns, card, ready])
@@ -258,10 +261,8 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
   function onScroll() {
     const el = scrollRef.current
     if (!el) return
-    const atBottom = isAtBottom(metricsOf(el), NEAR_BOTTOM_PX)
-    const cur = autoRef.current
-    if (atBottom !== cur.atBottom || (atBottom && cur.showJump)) setAuto(atBottom, atBottom ? false : cur.showJump)
-    const top = atBottom ? BOTTOM : el.scrollTop
+    const next = applyAuto({ type: 'scroll', metrics: metricsOf(el) })
+    const top = next.atBottom ? BOTTOM : el.scrollTop
     lastTopRef.current = { roomId, top }
     if (saveTimer.current) clearTimeout(saveTimer.current)
     const rid = roomId
@@ -274,7 +275,7 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
   function jumpToLatest() {
     const el = scrollRef.current
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-    setAuto(true, false)
+    applyAuto({ type: 'jump' })
   }
 
   async function addFiles(files: File[]) {
@@ -331,7 +332,7 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
     if (!prompt.trim() || streaming) return
     const sent = images
     const sendingRoom = roomId
-    setAuto(true, false)
+    applyAuto({ type: 'jump' })
     void chats.send(roomId, prompt, voiceId, sent, () => {
       if (roomIdRef.current !== sendingRoom || sent.length === 0) return
       setImages((prev) => imagesAfterStreamStart(prev, sent))
@@ -414,7 +415,7 @@ export default function ChatPanel({ roomId, chats }: ChatPanelProps) {
         )}
       </div>
 
-      <div className="shrink-0 border-t border-border bg-surface px-3 pt-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:px-6">
+      <div className="shrink-0 border-t border-border bg-surface px-3 pt-2 pb-3 md:px-6 md:pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
         <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-2">
           {voicesState.warning && (
             <div role="status" className="flex items-center gap-2 rounded-control bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
