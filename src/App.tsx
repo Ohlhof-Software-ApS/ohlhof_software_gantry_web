@@ -38,15 +38,18 @@ import SpendPanel from './components/SpendPanel'
 import { StatusBoard } from './components/StatusBoard'
 import ThemeToggle from './components/ThemeToggle'
 import { usePolling } from './hooks/usePolling'
+import { badgeState, badgeTitle } from './lib/countBadge'
 import { reduceBanner } from './lib/errorBanner'
 import type { BannerEvent, BannerState } from './lib/errorBanner'
 import { orderRooms } from './lib/rooms'
+import { readActiveView, readPanelCollapsed, writeActiveView, writePanelCollapsed } from './lib/uiPersist'
+import type { StorageLike } from './lib/uiPersist'
 
 /** The tabs of the right panel. */
 export type SidePanel = 'inbox' | 'actions' | 'status' | 'spend'
 
-/** The view shown on phone width: the chat or the panel tabs. */
-export type MobileView = 'chat' | 'panel'
+/** The full-screen destination shown below the desktop breakpoint: the chat or one panel. */
+export type MobileView = 'chat' | SidePanel
 
 const GENERAL_ROOM: Room = { id: GENERAL_ROOM_ID, kind: 'general', workspace: '', created: '' }
 
@@ -64,27 +67,56 @@ const PANEL_TABS: { id: SidePanel; label: string; icon: LucideIcon }[] = [
 const ICON_BUTTON =
   'inline-flex h-9 w-9 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg'
 
+const BADGE_BASE =
+  'inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] leading-none font-semibold tabular-nums'
+
 function messageOf(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
 }
 
-function CountBadge({ count }: { count: number | undefined }) {
-  const visible = typeof count === 'number' && count > 0
-  const text = visible ? (count > 99 ? '99+' : String(count)) : '0'
+// localStorage, or null when it is missing or access throws (private mode, blocked storage).
+function uiStorage(): StorageLike | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage
+  } catch {
+    return null
+  }
+}
+
+function initialView(): MobileView {
+  return readActiveView(uiStorage()) ?? 'chat'
+}
+
+// A count badge built on lib/countBadge: hidden at 0, a failure or unknown marker instead of a false 0.
+function CountBadge({ count, failed }: { count: number | undefined; failed: boolean }) {
+  const state = badgeState(count, failed)
+  const title = badgeTitle(state)
+  if (state.kind === 'hidden') {
+    return (
+      <span aria-hidden="true" className={`${BADGE_BASE} invisible`}>
+        0
+      </span>
+    )
+  }
+  if (state.kind === 'count') {
+    return <span className={`${BADGE_BASE} bg-accent text-accent-fg`}>{state.text}</span>
+  }
+  if (state.kind === 'error') {
+    return (
+      <span title={title} aria-label={title} className={`${BADGE_BASE} bg-danger/15 text-danger`}>
+        !
+      </span>
+    )
+  }
   return (
-    <span
-      aria-hidden={!visible}
-      className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-[11px] leading-none font-semibold text-accent-fg tabular-nums ${
-        visible ? '' : 'invisible'
-      }`}
-    >
-      {text}
+    <span title={title} aria-label={title} className={`${BADGE_BASE} bg-surface-muted text-fg-subtle`}>
+      —
     </span>
   )
 }
 
-/** The commando room shell: header, room sidebar or drawer, conversation, tabbed right panel and sign-in gate. */
+/** The commando room shell: a fixed 100dvh app shell with header, room sidebar or drawer, conversation, tabbed right panel, mobile bottom bar and sign-in gate. */
 function App() {
   const [rooms, setRooms] = useState<Room[]>([GENERAL_ROOM])
   const [roomsLoading, setRoomsLoading] = useState(false)
@@ -93,9 +125,12 @@ function App() {
   const [banner, setBanner] = useState<BannerState>(null)
   const [unauthorized, setUnauthorized] = useState(false)
   const [authVersion, setAuthVersion] = useState(0)
-  const [panelTab, setPanelTab] = useState<SidePanel>('inbox')
-  const [panelCollapsed, setPanelCollapsed] = useState(false)
-  const [mobileView, setMobileView] = useState<MobileView>('chat')
+  const [mobileView, setMobileView] = useState<MobileView>(initialView)
+  const [panelTab, setPanelTab] = useState<SidePanel>(() => {
+    const v = initialView()
+    return v === 'chat' ? 'inbox' : v
+  })
+  const [panelCollapsed, setPanelCollapsed] = useState<boolean>(() => readPanelCollapsed(uiStorage()))
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [referenceRef, setReferenceRef] = useState<ProvenanceRef | null>(null)
@@ -119,6 +154,10 @@ function App() {
   useEffect(() => onUnauthorized(() => setUnauthorized(true)), [])
 
   useEffect(() => onRequestSucceeded(() => dispatchBanner({ type: 'success' })), [dispatchBanner])
+
+  useEffect(() => {
+    writePanelCollapsed(uiStorage(), panelCollapsed)
+  }, [panelCollapsed])
 
   const loadRooms = useCallback((): Promise<void> => {
     const seq = ++loadSeq.current
@@ -166,17 +205,26 @@ function App() {
   const refreshActionsCount = actionsCount.refresh
 
   const polledCounts: Record<SidePanel, number | undefined> = {
-    inbox: inboxCount.error || !inboxCount.data ? undefined : (inboxCount.data.escalations ?? []).length,
-    actions: actionsCount.error || !actionsCount.data ? undefined : (actionsCount.data.actions ?? []).length,
-    status:
-      statusCount.error || !statusCount.data
-        ? undefined
-        : (statusCount.data.runs ?? []).filter((r) => ACTIVE_RUN_STATUSES.has(r.status)).length,
+    inbox: inboxCount.data ? (inboxCount.data.escalations ?? []).length : undefined,
+    actions: actionsCount.data ? (actionsCount.data.actions ?? []).length : undefined,
+    status: statusCount.data
+      ? (statusCount.data.runs ?? []).filter((r) => ACTIVE_RUN_STATUSES.has(r.status)).length
+      : undefined,
     spend: undefined,
   }
-  const counts: Record<SidePanel, number | undefined> = {
-    ...polledCounts,
-    [panelTab]: reportedCounts[panelTab] ?? polledCounts[panelTab],
+  const pollFailed: Record<SidePanel, boolean> = {
+    inbox: !!inboxCount.error,
+    actions: !!actionsCount.error,
+    status: !!statusCount.error,
+    spend: false,
+  }
+
+  // The badge input of a tab: the active panel's own report wins, else the polled value and its failure; spend has no count.
+  function badgeInput(tab: SidePanel): { count: number | undefined; failed: boolean } | null {
+    if (tab === 'spend') return null
+    const reported = tab === panelTab ? reportedCounts[tab] : undefined
+    if (reported !== undefined) return { count: reported, failed: false }
+    return { count: polledCounts[tab], failed: pollFailed[tab] }
   }
 
   useEffect(() => {
@@ -227,7 +275,13 @@ function App() {
 
   function choosePanel(tab: SidePanel) {
     setPanelTab(tab)
-    setMobileView('panel')
+    setMobileView(tab)
+    writeActiveView(uiStorage(), tab)
+  }
+
+  function chooseChat() {
+    setMobileView('chat')
+    writeActiveView(uiStorage(), 'chat')
   }
 
   function actionDecided() {
@@ -265,10 +319,15 @@ function App() {
   }
 
   if (unauthorized) {
-    return <SignInScreen onSignedIn={signedIn} message="Your session needs the room token." />
+    return (
+      <div className="scroll-y h-dvh">
+        <SignInScreen onSignedIn={signedIn} message="Your session needs the room token." />
+      </div>
+    )
   }
 
   const selectedRoom = rooms.find((r) => r.id === selectedRoomId) ?? GENERAL_ROOM
+  const panelVisibleMobile = mobileView !== 'chat'
 
   const roomList = (
     <RoomSwitcher
@@ -284,8 +343,8 @@ function App() {
 
   return (
     <ReferenceContext.Provider value={referenceApi}>
-      <div className="flex h-dvh flex-col bg-bg text-fg">
-        <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 border-b border-border bg-surface px-2 md:px-3">
+      <div className="flex h-dvh flex-col overflow-hidden bg-bg text-fg">
+        <header className="z-20 box-content flex h-12 shrink-0 items-center gap-2 border-b border-border bg-surface pt-[env(safe-area-inset-top)] pr-[max(0.5rem,env(safe-area-inset-right))] pl-[max(0.5rem,env(safe-area-inset-left))] md:pr-[max(0.75rem,env(safe-area-inset-right))] md:pl-[max(0.75rem,env(safe-area-inset-left))]">
           <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Open rooms" className={`${ICON_BUTTON} md:hidden`}>
             <Menu className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
           </button>
@@ -307,9 +366,9 @@ function App() {
           <button
             type="button"
             onClick={() => setPanelCollapsed((c) => !c)}
-            aria-label={panelCollapsed ? 'Show side panel' : 'Hide side panel'}
+            aria-label="Collapse side panel"
+            aria-pressed={panelCollapsed}
             title={panelCollapsed ? 'Show side panel' : 'Hide side panel'}
-            aria-expanded={!panelCollapsed}
             className={`${ICON_BUTTON} hidden md:inline-flex`}
           >
             {panelCollapsed ? (
@@ -326,56 +385,55 @@ function App() {
           onRetry={roomsError ? () => void loadRooms() : undefined}
         />
 
-        <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 flex-1 overflow-hidden pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
           <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-surface md:flex">{roomList}</aside>
 
-          <main
-            className={`${mobileView === 'panel' ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col md:flex`}
-          >
+          <main className={`${panelVisibleMobile ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col md:flex`}>
             <ChatPanel key={`${selectedRoomId}-${authVersion}`} roomId={selectedRoomId} />
           </main>
 
           <section
             aria-label="Side panel"
-            className={`${mobileView === 'panel' ? 'flex' : 'hidden'} ${
+            className={`${panelVisibleMobile ? 'flex' : 'hidden'} ${
               panelCollapsed ? 'md:hidden' : 'md:flex'
-            } min-h-0 w-full flex-col bg-surface md:w-96 md:shrink-0 md:border-l md:border-border`}
+            } min-h-0 w-full min-w-0 flex-col bg-surface md:w-96 md:shrink-0 md:border-l md:border-border`}
           >
-            <div role="tablist" aria-label="Panels" className="hidden shrink-0 border-b border-border px-1 md:flex">
+            <div role="tablist" aria-label="Panels" className="scroll-x hidden shrink-0 border-b border-border px-1 md:flex">
               {PANEL_TABS.map((t) => {
                 const active = t.id === panelTab
                 const Icon = t.icon
+                const badge = badgeInput(t.id)
                 return (
                   <button
                     key={t.id}
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setPanelTab(t.id)}
-                    className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 px-2 py-2.5 text-sm ${
+                    onClick={() => choosePanel(t.id)}
+                    className={`flex min-h-10 flex-auto shrink-0 items-center justify-center gap-1.5 border-b-2 px-2.5 py-2 text-sm whitespace-nowrap ${
                       active ? 'border-accent font-medium text-fg' : 'border-transparent text-fg-muted hover:text-fg'
                     }`}
                   >
-                    <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                    <Icon className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
                     {t.label}
-                    <CountBadge count={counts[t.id]} />
+                    {badge && <CountBadge count={badge.count} failed={badge.failed} />}
                   </button>
                 )
               })}
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">{renderPanel(panelTab)}</div>
+            <div className="scroll-y min-h-0 flex-1">{renderPanel(panelTab)}</div>
           </section>
         </div>
 
         <nav
           aria-label="Views"
-          className="sticky bottom-0 z-20 flex shrink-0 border-t border-border bg-surface pb-[env(safe-area-inset-bottom)] md:hidden"
+          className="z-20 flex shrink-0 border-t border-border bg-surface pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] md:hidden"
         >
           <button
             type="button"
-            onClick={() => setMobileView('chat')}
+            onClick={chooseChat}
             aria-current={mobileView === 'chat' ? 'page' : undefined}
-            className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${
+            className={`flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${
               mobileView === 'chat' ? 'font-medium text-accent' : 'text-fg-muted'
             }`}
           >
@@ -383,23 +441,26 @@ function App() {
             Chat
           </button>
           {PANEL_TABS.map((t) => {
-            const active = mobileView === 'panel' && panelTab === t.id
+            const active = mobileView === t.id
             const Icon = t.icon
+            const badge = badgeInput(t.id)
             return (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => choosePanel(t.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${
+                className={`relative flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${
                   active ? 'font-medium text-accent' : 'text-fg-muted'
                 }`}
               >
                 <Icon className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
                 {t.label}
-                <span className="absolute top-1 left-1/2 ml-2">
-                  <CountBadge count={counts[t.id]} />
-                </span>
+                {badge && (
+                  <span className="absolute top-1 left-1/2 ml-2">
+                    <CountBadge count={badge.count} failed={badge.failed} />
+                  </span>
+                )}
               </button>
             )
           })}
@@ -413,8 +474,8 @@ function App() {
               onClick={() => setDrawerOpen(false)}
               className="absolute inset-0 h-full w-full bg-black/40"
             />
-            <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-border bg-surface shadow-xl">
-              <div className="flex h-12 items-center justify-between border-b border-border px-2">
+            <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-border bg-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] shadow-xl">
+              <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-2">
                 <span className="px-1 text-sm font-semibold">Gantry</span>
                 <button type="button" onClick={() => setDrawerOpen(false)} aria-label="Close" className={ICON_BUTTON}>
                   <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
@@ -434,7 +495,7 @@ function App() {
             onClick={() => setSearchOpen(false)}
           >
             <div
-              className="flex h-full w-full flex-col bg-surface shadow-xl md:h-auto md:max-h-[80vh] md:max-w-2xl md:rounded-panel md:border md:border-border"
+              className="flex h-full w-full flex-col bg-surface pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] shadow-xl md:h-auto md:max-h-[80vh] md:max-w-2xl md:rounded-panel md:border md:border-border md:p-0"
               onClick={(e) => e.stopPropagation()}
             >
               <SearchPanel

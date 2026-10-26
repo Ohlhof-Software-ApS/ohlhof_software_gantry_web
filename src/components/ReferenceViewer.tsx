@@ -39,7 +39,7 @@ function timeOf(raw: string | null): string {
   return Number.isNaN(d.getTime()) ? raw : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
 }
 
-/** Overlay that fetches and shows the turn behind a provenance badge, or search hits for journal and artefact labels. */
+/** Overlay that fetches and shows the turn behind a provenance badge (or search hits for journal and artefact labels); full-screen with safe-area padding below md, a centred dialog on md and up. */
 export function ReferenceViewer({
   refValue,
   roomId,
@@ -96,20 +96,23 @@ export function ReferenceViewer({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="flex h-full w-full flex-col bg-surface text-fg shadow-xl md:h-auto md:max-h-[80vh] md:max-w-2xl md:rounded-panel md:border md:border-border">
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
+      <div className="flex h-full w-full flex-col bg-surface pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-fg shadow-xl md:h-auto md:max-h-[80vh] md:max-w-2xl md:rounded-panel md:border md:border-border md:p-0">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pr-2 pl-4">
           <ProvenanceBadge refValue={refValue} />
-          <p className="min-w-0 flex-1 truncate font-mono text-xs text-fg-muted">{headerOf(refValue)}</p>
+          <p className="min-w-0 flex-1 font-mono text-xs break-words text-fg-muted [overflow-wrap:anywhere]">
+            {headerOf(refValue)}
+          </p>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close reference"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg"
+            aria-label="Close"
+            title="Close"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg"
           >
-            <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            <X className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        <div className="scroll-y min-h-0 flex-1 px-4 py-3">
           {isFallback && (
             <p className="mb-3 rounded-control bg-surface-muted px-2.5 py-1.5 text-xs text-fg-muted">{FALLBACK_HINT}</p>
           )}
