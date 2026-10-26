@@ -3,7 +3,7 @@ import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 import { ImagePlus, Send, Square } from 'lucide-react'
 import { MAX_IMAGES_PER_TURN } from '../api/client'
 import { composerKeyAction } from '../lib/composerKeys'
-import { DRAFT_COMMIT_IDLE_MS, shouldCommit } from '../lib/draftCommit'
+import { createDraftCommitter } from '../lib/draftCommit'
 
 const MAX_TEXTAREA_PX = 192
 
@@ -41,29 +41,15 @@ function ComposerImpl({
   apiRef,
 }: ComposerProps) {
   const [text, setText] = useState(committedDraft)
-  const textRef = useRef(committedDraft)
-  const lastCommittedRef = useRef(committedDraft)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // One committer per composer instance; the composer is keyed by roomId, so the captured room is the right one.
+  const [committer] = useState(() =>
+    createDraftCommitter({ initial: committedDraft, commit: (value) => setDraft(roomId, value) }),
+  )
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
-  const cancelTimer = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
-  }, [])
-
   // Commits the current text to this composer's room when it differs from the last commit; returns the current text.
-  const commitNow = useCallback((): string => {
-    cancelTimer()
-    const current = textRef.current
-    if (shouldCommit(current, lastCommittedRef.current)) {
-      lastCommittedRef.current = current
-      setDraft(roomId, current)
-    }
-    return current
-  }, [cancelTimer, roomId, setDraft])
+  const commitNow = useCallback((): string => committer.flush('send'), [committer])
 
   useEffect(() => {
     const api: ComposerApi = { commitNow }
@@ -76,19 +62,32 @@ function ComposerImpl({
   // Unmount (room switch via key, or the chat view leaving): commit to the room captured by this composer.
   useEffect(
     () => () => {
-      commitNow()
+      committer.flush('roomSwitch')
     },
-    [commitNow],
+    [committer],
   )
+
+  // Page hidden or unloading: commit text typed in the last idle window so a reload restores it.
+  useEffect(() => {
+    const onPageHide = () => {
+      committer.flush('blur')
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') committer.flush('blur')
+    }
+    window.addEventListener('pagehide', onPageHide)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [committer])
 
   // Adopts external draft changes (send clear, failure restore) unless the local text has uncommitted typing; ignores echoes of own commits.
   useEffect(() => {
-    if (committedDraft === lastCommittedRef.current) return
-    if (shouldCommit(textRef.current, lastCommittedRef.current)) return
-    lastCommittedRef.current = committedDraft
-    textRef.current = committedDraft
-    setText(committedDraft)
-  }, [committedDraft])
+    const next = committer.resync(committedDraft)
+    if (next !== null) setText(next)
+  }, [committer, committedDraft])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -99,17 +98,12 @@ function ComposerImpl({
 
   function onChange(e: ChangeEvent<HTMLTextAreaElement>) {
     const value = e.target.value
-    textRef.current = value
     setText(value)
-    cancelTimer()
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null
-      commitNow()
-    }, DRAFT_COMMIT_IDLE_MS)
+    committer.change(value)
   }
 
   function send() {
-    const current = commitNow()
+    const current = committer.flush('send')
     onSend(current)
   }
 
@@ -154,7 +148,7 @@ function ComposerImpl({
         ref={textareaRef}
         value={text}
         onChange={onChange}
-        onBlur={() => void commitNow()}
+        onBlur={() => void committer.flush('blur')}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         rows={1}

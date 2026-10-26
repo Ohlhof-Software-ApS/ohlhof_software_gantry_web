@@ -102,6 +102,16 @@ describe('flush', () => {
     expect(commit).toHaveBeenCalledWith('hello world', 'send')
     expect(c.lastCommitted()).toBe('hello world')
   })
+
+  it('flush on unmount after an idle commit only commits new typing', () => {
+    const { c, commit } = make()
+    c.change('a')
+    vi.advanceTimersByTime(300)
+    c.change('ab')
+    expect(c.flush('roomSwitch')).toBe('ab')
+    expect(commit).toHaveBeenNthCalledWith(1, 'a', 'idle')
+    expect(commit).toHaveBeenNthCalledWith(2, 'ab', 'roomSwitch')
+  })
 })
 
 describe('external', () => {
@@ -139,6 +149,46 @@ describe('external', () => {
     c.change('x')
     c.cancel()
     vi.advanceTimersByTime(1000)
+    expect(commit).not.toHaveBeenCalled()
+  })
+})
+
+describe('resync', () => {
+  it('returns null for an echo of our own commit', () => {
+    const { c } = make()
+    c.change('abc')
+    c.flush('blur')
+    expect(c.resync('abc')).toBeNull()
+    expect(c.current()).toBe('abc')
+  })
+
+  it('adopts the send clear and a later failure restore', () => {
+    const { c, commit } = make()
+    c.change('prompt')
+    expect(c.flush('send')).toBe('prompt')
+    expect(c.resync('')).toBe('')
+    expect(c.current()).toBe('')
+    expect(c.resync('prompt')).toBe('prompt')
+    expect(c.current()).toBe('prompt')
+    expect(c.lastCommitted()).toBe('prompt')
+    expect(commit).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps uncommitted local typing and its pending idle commit', () => {
+    const { c, commit } = make()
+    c.change('typing')
+    expect(c.resync('outside')).toBeNull()
+    expect(c.current()).toBe('typing')
+    expect(c.lastCommitted()).toBe('')
+    vi.advanceTimersByTime(300)
+    expect(commit).toHaveBeenCalledWith('typing', 'idle')
+  })
+
+  it('adopts an outside change when nothing is pending', () => {
+    const { c, commit } = make('a')
+    expect(c.resync('b')).toBe('b')
+    expect(c.current()).toBe('b')
+    expect(c.flush('blur')).toBe('b')
     expect(commit).not.toHaveBeenCalled()
   })
 })

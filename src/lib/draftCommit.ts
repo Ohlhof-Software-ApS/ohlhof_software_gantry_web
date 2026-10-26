@@ -29,6 +29,8 @@ export interface DraftCommitter {
   flush(reason: Exclude<DraftCommitReason, 'idle'>): string
   /** Resyncs to an outside change of the committed draft; returns the text to show, or null for an echo. */
   external(committed: string): string | null
+  /** Like `external`, but keeps uncommitted local typing: returns null for an echo or while the local text differs from the last commit. */
+  resync(committed: string): string | null
   /** Clears the pending idle timer without committing. */
   cancel(): void
   /** The current local text. */
@@ -65,6 +67,14 @@ export function createDraftCommitter(opts: {
     opts.commit(current, reason)
   }
 
+  const external = (committed: string): string | null => {
+    if (committed === last) return null
+    clear()
+    last = committed
+    current = committed
+    return committed
+  }
+
   return {
     change(text) {
       current = text
@@ -81,12 +91,11 @@ export function createDraftCommitter(opts: {
       commitNow(reason)
       return current
     },
-    external(committed) {
+    external,
+    resync(committed) {
       if (committed === last) return null
-      clear()
-      last = committed
-      current = committed
-      return committed
+      if (shouldCommit(current, last)) return null
+      return external(committed)
     },
     cancel() {
       clear()
