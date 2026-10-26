@@ -10,21 +10,27 @@ import type {
   TurnCallTotals,
 } from '../api/types'
 
+/** The marker rendered for a number that is missing or failed to load; never a 0. */
+export const MISSING = '—'
+
 /** Query parameters of GET /room/spend. */
 export type SpendParams = { from?: string; to?: string; group?: SpendGroup }
 
 /** Query parameters of GET /room/spend/items. */
 export type SpendItemsParams = { from?: string; to?: string; limit?: number; offset?: number }
 
-/** One normalized breakdown row: its key and totals. */
-export type SpendBreakdownEntry = { key: string; totals: SpendTotals }
+/** Spend totals where every field the server did not send stays null instead of 0. */
+export type SpendTotalsOrMissing = { [K in keyof SpendTotals]: SpendTotals[K] | null }
 
-/** One normalized period: key as the server sent it, totals, room/runs split and model/workspace breakdowns. */
+/** One normalized breakdown row: its key and totals (missing fields null). */
+export type SpendBreakdownEntry = { key: string; totals: SpendTotalsOrMissing }
+
+/** One normalized period: key as the server sent it, totals, room/runs split and model/workspace breakdowns (missing fields null). */
 export type SpendPeriod = {
   key: string
-  total: SpendTotals
-  room: SpendTotals
-  runs: SpendTotals
+  total: SpendTotalsOrMissing
+  room: SpendTotalsOrMissing
+  runs: SpendTotalsOrMissing
   byModel: SpendBreakdownEntry[]
   byWorkspace: SpendBreakdownEntry[]
 }
@@ -54,7 +60,8 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function num(v: unknown): number | null {
+/** A finite number, or a numeric string parsed to a finite number; null for everything else. */
+export function numberOrNull(v: unknown): number | null {
   if (typeof v === 'number' && Number.isFinite(v)) return v
   if (typeof v === 'string' && v.trim() !== '') {
     const n = Number(v)
@@ -64,7 +71,7 @@ function num(v: unknown): number | null {
 }
 
 function num0(v: unknown): number {
-  return num(v) ?? 0
+  return numberOrNull(v) ?? 0
 }
 
 function str(v: unknown): string {
@@ -100,26 +107,29 @@ export function spendItemsUrl(params: SpendItemsParams): string {
   return buildUrl('/spend/items', spendItemsQuery(params))
 }
 
-/** A USD amount: an em dash when unknown, `$0.00` for 0, `<$0.01` below half a cent, else `$` plus two decimals. */
+/** A USD amount: '—' when missing, `$0.00` for 0, `<$0.01` below half a cent, else `$` plus two decimals. */
 export function formatUsd(v: number | null | undefined): string {
-  if (v === null || v === undefined || typeof v !== 'number' || Number.isNaN(v)) return '—'
+  if (v === null || v === undefined || typeof v !== 'number' || Number.isNaN(v)) return MISSING
   if (v === 0) return '$0.00'
   if (v > 0 && v < 0.005) return '<$0.01'
   return `$${v.toFixed(2)}`
 }
 
-/** A token count: plain below 1000, `12.3k` below a million, `1.2M` above. */
+/** A token count: '—' when missing, plain below 1000, `12.3k` below a million, `1.2M` above. */
 export function formatTokens(n: number | null | undefined): string {
-  const v = num0(n)
+  const v = numberOrNull(n)
+  if (v === null) return MISSING
   const abs = Math.abs(v)
   if (abs < 1000) return String(Math.round(v))
   if (abs < 1_000_000) return `${(v / 1000).toFixed(1)}k`
   return `${(v / 1_000_000).toFixed(1)}M`
 }
 
-/** A duration: `850ms` below a second, `8.2s` below a minute, `3m 05s` above. */
+/** A duration: '—' when missing, `850ms` below a second, `8.2s` below a minute, `3m 05s` above. */
 export function formatDurationMs(ms: number | null | undefined): string {
-  const v = Math.max(0, num0(ms))
+  const raw = numberOrNull(ms)
+  if (raw === null) return MISSING
+  const v = Math.max(0, raw)
   if (v < 1000) return `${Math.round(v)}ms`
   if (v < 60_000) return `${(v / 1000).toFixed(1)}s`
   const total = Math.round(v / 1000)
@@ -128,9 +138,10 @@ export function formatDurationMs(ms: number | null | undefined): string {
   return `${m}m ${String(s).padStart(2, '0')}s`
 }
 
-/** A call count with the right noun: `1 call`, `3 calls`. */
+/** A call count with the right noun (`1 call`, `3 calls`); '—' when missing. */
 export function formatCalls(n: number | null | undefined): string {
-  const v = num0(n)
+  const v = numberOrNull(n)
+  if (v === null) return MISSING
   return `${v} ${v === 1 ? 'call' : 'calls'}`
 }
 
@@ -207,7 +218,7 @@ export function nextOffset(resp: SpendItemsResponse, currentOffset: number, page
   return null
 }
 
-/** Spend totals from any raw object; missing numbers count as 0, never throws. */
+/** Spend totals from any raw object; coerces missing numbers to 0 (legacy, the UI must use `normalizeTotalsOrMissing`), never throws. */
 export function normalizeTotals(raw: unknown): SpendTotals {
   const o = isObject(raw) ? raw : {}
   return {
@@ -221,6 +232,65 @@ export function normalizeTotals(raw: unknown): SpendTotals {
   }
 }
 
+/** Totals with every field missing (null). */
+export function missingTotals(): SpendTotalsOrMissing {
+  return {
+    calls: null,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    computedCostCalls: null,
+    unknownCostCalls: null,
+    durationMs: null,
+  }
+}
+
+/** Spend totals from any raw object; every missing or non-numeric field stays null, a non-object gives `missingTotals()`; never throws. */
+export function normalizeTotalsOrMissing(raw: unknown): SpendTotalsOrMissing {
+  if (!isObject(raw)) return missingTotals()
+  return {
+    calls: numberOrNull(raw.calls ?? raw.callCount),
+    inputTokens: numberOrNull(raw.inputTokens),
+    outputTokens: numberOrNull(raw.outputTokens),
+    costUsd: numberOrNull(raw.costUsd),
+    computedCostCalls: numberOrNull(raw.computedCostCalls),
+    unknownCostCalls: numberOrNull(raw.unknownCostCalls),
+    durationMs: numberOrNull(raw.durationMs ?? raw.totalDurationMs),
+  }
+}
+
+function addNullable(a: number | null | undefined, b: number | null | undefined): number | null {
+  const x = a ?? null
+  const y = b ?? null
+  if (x === null) return y
+  if (y === null) return x
+  return x + y
+}
+
+function addTotalsOrMissing(a: SpendTotalsOrMissing, b: SpendTotalsOrMissing): SpendTotalsOrMissing {
+  return {
+    calls: addNullable(a.calls, b.calls),
+    inputTokens: addNullable(a.inputTokens, b.inputTokens),
+    outputTokens: addNullable(a.outputTokens, b.outputTokens),
+    costUsd: addNullable(a.costUsd, b.costUsd),
+    computedCostCalls: addNullable(a.computedCostCalls, b.computedCostCalls),
+    unknownCostCalls: addNullable(a.unknownCostCalls, b.unknownCostCalls),
+    durationMs: addNullable(a.durationMs, b.durationMs),
+  }
+}
+
+function zeroFilled(t: SpendTotalsOrMissing): SpendTotals {
+  return {
+    calls: t.calls ?? 0,
+    inputTokens: t.inputTokens ?? 0,
+    outputTokens: t.outputTokens ?? 0,
+    costUsd: t.costUsd ?? 0,
+    computedCostCalls: t.computedCostCalls ?? 0,
+    unknownCostCalls: t.unknownCostCalls ?? 0,
+    durationMs: t.durationMs ?? 0,
+  }
+}
+
 function keyOf(o: Record<string, unknown>): string {
   for (const k of ['key', 'source', 'model', 'workspace', 'name']) {
     const v = o[k]
@@ -229,49 +299,52 @@ function keyOf(o: Record<string, unknown>): string {
   return ''
 }
 
-/** Breakdown rows from a record keyed by name or an array of keyed objects, sorted by cost descending; never throws. */
+/** Breakdown rows from a record keyed by name or an array of keyed objects, sorted by cost descending (null cost last, ties keep input order); never throws. */
 export function normalizeBreakdown(raw: unknown): SpendBreakdownEntry[] {
   const out: SpendBreakdownEntry[] = []
   if (Array.isArray(raw)) {
     for (const item of raw) {
       if (!isObject(item)) continue
       const totals = isObject(item.totals) ? item.totals : item
-      out.push({ key: keyOf(item), totals: normalizeTotals(totals) })
+      out.push({ key: keyOf(item), totals: normalizeTotalsOrMissing(totals) })
     }
   } else if (isObject(raw)) {
     for (const [key, value] of Object.entries(raw)) {
       if (!isObject(value)) continue
-      out.push({ key, totals: normalizeTotals(value) })
+      out.push({ key, totals: normalizeTotalsOrMissing(value) })
     }
   }
-  return out.sort((a, b) => b.totals.costUsd - a.totals.costUsd)
+  return out.sort((a, b) => {
+    const x = a.totals.costUsd
+    const y = b.totals.costUsd
+    if (x === null && y === null) return 0
+    if (x === null) return 1
+    if (y === null) return -1
+    return y - x
+  })
 }
 
-function addTotals(a: SpendTotals, b: SpendTotals): SpendTotals {
-  return {
-    calls: a.calls + b.calls,
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
-    costUsd: a.costUsd + b.costUsd,
-    computedCostCalls: (a.computedCostCalls ?? 0) + (b.computedCostCalls ?? 0),
-    unknownCostCalls: (a.unknownCostCalls ?? 0) + (b.unknownCostCalls ?? 0),
-    durationMs: (a.durationMs ?? 0) + (b.durationMs ?? 0),
-  }
-}
-
-/** The room and runs totals of a source breakdown (`run` counts as `runs`); missing sources are zero. */
-export function sourceTotals(raw: SpendBreakdownRaw | unknown): { room: SpendTotals; runs: SpendTotals } {
-  let room = normalizeTotals(null)
-  let runs = normalizeTotals(null)
+/** The room and runs totals of a source breakdown (`run` counts as `runs`); a missing source gives `missingTotals()`, missing fields stay null. */
+export function sourceTotalsOrMissing(
+  raw: SpendBreakdownRaw | unknown,
+): { room: SpendTotalsOrMissing; runs: SpendTotalsOrMissing } {
+  let room: SpendTotalsOrMissing | null = null
+  let runs: SpendTotalsOrMissing | null = null
   for (const e of normalizeBreakdown(raw)) {
     const k = e.key.trim().toLowerCase()
-    if (k === 'room') room = addTotals(room, e.totals)
-    else if (k === 'runs' || k === 'run') runs = addTotals(runs, e.totals)
+    if (k === 'room') room = room ? addTotalsOrMissing(room, e.totals) : e.totals
+    else if (k === 'runs' || k === 'run') runs = runs ? addTotalsOrMissing(runs, e.totals) : e.totals
   }
-  return { room, runs }
+  return { room: room ?? missingTotals(), runs: runs ?? missingTotals() }
 }
 
-/** The periods of a spend response, normalized and sorted newest first by key; never throws. */
+/** The room and runs totals of a source breakdown (`run` counts as `runs`); coerces missing sources and fields to 0 (legacy, the UI must use `sourceTotalsOrMissing`). */
+export function sourceTotals(raw: SpendBreakdownRaw | unknown): { room: SpendTotals; runs: SpendTotals } {
+  const s = sourceTotalsOrMissing(raw)
+  return { room: zeroFilled(s.room), runs: zeroFilled(s.runs) }
+}
+
+/** The periods of a spend response, normalized with missing fields kept null and sorted newest first by key; never throws. */
 export function normalizePeriods(resp: SpendResponse | null | undefined): SpendPeriod[] {
   const raw = resp?.periods
   const rows: { key: string; value: Record<string, unknown> }[] = []
@@ -286,10 +359,10 @@ export function normalizePeriods(resp: SpendResponse | null | undefined): SpendP
     }
   }
   const out = rows.map(({ key, value }) => {
-    const split = sourceTotals(value.bySource)
+    const split = sourceTotalsOrMissing(value.bySource)
     return {
       key,
-      total: normalizeTotals(value.total ?? value),
+      total: normalizeTotalsOrMissing(value.total ?? value),
       room: split.room,
       runs: split.runs,
       byModel: normalizeBreakdown(value.byModel),
@@ -329,7 +402,7 @@ export function turnTotalsOf(turn: { callTotals?: unknown; calls?: unknown; usag
   if (!turn) return null
   const candidate = [turn.callTotals, turn.calls, turn.usage].find((c) => isObject(c))
   if (!isObject(candidate)) return null
-  const cost = num(candidate.costUsd)
+  const cost = numberOrNull(candidate.costUsd)
   return {
     calls: num0(candidate.calls ?? candidate.callCount),
     inputTokens: num0(candidate.inputTokens),

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Coins, RefreshCw, TriangleAlert } from 'lucide-react'
 import { getSpend, listSpendItems } from '../api/client'
-import type { SpendGroup, SpendItem, SpendResponse, SpendTotals } from '../api/types'
+import type { SpendGroup, SpendItem, SpendResponse } from '../api/types'
 import { SPEND_GROUPS } from '../api/types'
 import {
+  MISSING,
   defaultRange,
   formatCalls,
   formatDurationMs,
@@ -17,10 +18,10 @@ import {
   nextOffset,
   normalizeBreakdown,
   normalizePeriods,
-  normalizeTotals,
-  sourceTotals,
+  normalizeTotalsOrMissing,
+  sourceTotalsOrMissing,
 } from '../lib/spend'
-import type { SpendBreakdownEntry } from '../lib/spend'
+import type { SpendBreakdownEntry, SpendTotalsOrMissing } from '../lib/spend'
 import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
 
 const PAGE_SIZE = 50
@@ -39,8 +40,13 @@ function timeOf(raw: string | undefined): string {
   return Number.isNaN(d.getTime()) ? raw : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
 }
 
-function tokensText(t: SpendTotals): string {
-  return `${formatTokens(t.inputTokens)} in / ${formatTokens(t.outputTokens)} out`
+function tokenPair(input: number | null | undefined, output: number | null | undefined): string {
+  if ((input === null || input === undefined) && (output === null || output === undefined)) return MISSING
+  return `${formatTokens(input)} in / ${formatTokens(output)} out`
+}
+
+function tokensText(t: SpendTotalsOrMissing): string {
+  return tokenPair(t.inputTokens, t.outputTokens)
 }
 
 // A collapsible breakdown list (by model or by workspace) showing the top entries until expanded.
@@ -66,9 +72,7 @@ function Breakdown({ title, entries }: { title: string; entries: SpendBreakdownE
           {entries.length === 0 && <li className="text-xs text-fg-subtle">No entries</li>}
           {shown.map((e) => (
             <li key={e.key || '(none)'} className="flex min-w-0 items-baseline gap-2 text-xs">
-              <span className="min-w-0 flex-1 truncate font-mono text-fg" title={e.key}>
-                {e.key || '(none)'}
-              </span>
+              <span className="min-w-0 flex-1 font-mono text-fg [overflow-wrap:anywhere]">{e.key || '(none)'}</span>
               <span className="shrink-0 text-fg-subtle tabular-nums">{formatCalls(e.totals.calls)}</span>
               <span className="shrink-0 font-medium text-fg tabular-nums">{formatUsd(e.totals.costUsd)}</span>
             </li>
@@ -78,7 +82,7 @@ function Breakdown({ title, entries }: { title: string; entries: SpendBreakdownE
               <button
                 type="button"
                 onClick={() => setAll((a) => !a)}
-                className="min-h-8 text-xs font-medium text-accent hover:underline"
+                className="min-h-10 text-xs font-medium text-accent hover:underline"
               >
                 {all ? 'Show top entries' : `Show all ${entries.length}`}
               </button>
@@ -98,7 +102,7 @@ function ItemCard({ item }: { item: SpendItem }) {
   const computed = isComputedCost(item)
   const failed = item.ok === false
   return (
-    <li className="flex flex-col gap-1 rounded-card border border-border bg-surface p-3 text-sm">
+    <li className="flex min-w-0 flex-col gap-1 rounded-card border border-border bg-surface p-3 text-sm">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span
           className={`rounded-badge border px-1.5 py-px text-[11px] font-medium ${
@@ -125,29 +129,23 @@ function ItemCard({ item }: { item: SpendItem }) {
         </span>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-fg-muted">
-        {item.workspace && <span className="font-medium text-fg">{item.workspace}</span>}
-        {origin && (
-          <span className="max-w-[12rem] truncate font-mono" title={origin}>
-            {origin}
-          </span>
-        )}
-        {actor && <span>{actor}</span>}
+        {item.workspace && <span className="min-w-0 font-medium text-fg [overflow-wrap:anywhere]">{item.workspace}</span>}
+        {origin && <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{origin}</span>}
+        {actor && <span className="min-w-0 [overflow-wrap:anywhere]">{actor}</span>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs text-fg-subtle tabular-nums">
         {item.model && (
-          <span className="min-w-0 truncate font-mono" title={item.route ?? item.model}>
+          <span className="min-w-0 font-mono [overflow-wrap:anywhere]" title={item.route ?? item.model}>
             {item.model}
           </span>
         )}
-        <span>
-          {formatTokens(item.inputTokens)} in / {formatTokens(item.outputTokens)} out
-        </span>
+        <span>{tokenPair(item.inputTokens, item.outputTokens)}</span>
         <span>{formatDurationMs(item.durationMs)}</span>
       </div>
       {failed && (
         <div className="flex items-start gap-1.5 text-xs text-danger">
           <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-          <span className="min-w-0 break-words">failed{item.error ? `: ${item.error}` : ''}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">failed{item.error ? `: ${item.error}` : ''}</span>
         </div>
       )}
     </li>
@@ -157,7 +155,7 @@ function ItemCard({ item }: { item: SpendItem }) {
 /** Props of the spend panel (none). */
 export type SpendPanelProps = Record<string, never>
 
-/** The spend history: day/week/month totals split by source, model and workspace, plus paged newest-first entries with computed-cost markers. */
+/** The spend history: day/week/month totals split by source, model and workspace, plus paged newest-first entries; missing numbers show '—', never 0. */
 export function SpendPanel() {
   const [group, setGroup] = useState<SpendGroup>('day')
   const range = useMemo(() => defaultRange(group), [group])
@@ -228,12 +226,13 @@ export function SpendPanel() {
 
   const refresh = () => setReload((r) => r + 1)
 
-  const total = normalizeTotals(totals?.total)
-  const split = sourceTotals(totals?.bySource)
+  const total = normalizeTotalsOrMissing(totals?.total)
+  const split = sourceTotalsOrMissing(totals?.bySource)
   const periods = normalizePeriods(totals)
   const byModel = normalizeBreakdown(totals?.byModel)
   const byWorkspace = normalizeBreakdown(totals?.byWorkspace)
-  const computedCalls = total.computedCostCalls ?? 0
+  const computedCalls = total.computedCostCalls
+  const showComputed = typeof computedCalls === 'number' && computedCalls > 0
 
   let totalsBody
   if (!totals && totalsError) totalsBody = <ErrorState message={totalsError} onRetry={refresh} />
@@ -262,7 +261,7 @@ export function SpendPanel() {
               <div className="text-fg-subtle">{formatCalls(split.runs.calls)}</div>
             </div>
           </div>
-          {computedCalls > 0 && (
+          {showComputed && (
             <p className="text-xs text-fg-subtle" title={COMPUTED_TITLE}>
               ≈ {computedCalls} calls priced from the price table
             </p>
@@ -274,18 +273,18 @@ export function SpendPanel() {
         ) : (
           <ul className="flex flex-col gap-2">
             {periods.map((p) => (
-              <li key={p.key} className="flex flex-col gap-1 rounded-card border border-border bg-surface p-3 text-sm">
-                <div className="flex items-baseline gap-2">
+              <li key={p.key} className="flex min-w-0 flex-col gap-1 rounded-card border border-border bg-surface p-3 text-sm">
+                <div className="flex min-w-0 items-baseline gap-2">
                   <span className="min-w-0 flex-1 truncate font-medium text-fg" title={p.key}>
                     {formatPeriod(p.key, group)}
                   </span>
-                  <span className="font-semibold text-fg tabular-nums">{formatUsd(p.total.costUsd)}</span>
+                  <span className="shrink-0 font-semibold text-fg tabular-nums">{formatUsd(p.total.costUsd)}</span>
                 </div>
                 <div className="flex flex-wrap gap-x-3 text-xs text-fg-muted tabular-nums">
                   <span>{formatCalls(p.total.calls)}</span>
                   <span>{tokensText(p.total)}</span>
                 </div>
-                <div className="flex gap-3 text-xs text-fg-subtle tabular-nums">
+                <div className="flex flex-wrap gap-x-3 text-xs text-fg-subtle tabular-nums">
                   <span>Room {formatUsd(p.room.costUsd)}</span>
                   <span>Runs {formatUsd(p.runs.costUsd)}</span>
                 </div>
@@ -326,7 +325,7 @@ export function SpendPanel() {
     )
 
   return (
-    <div className="flex w-full flex-col gap-3 p-3">
+    <div className="flex w-full min-w-0 flex-col gap-3 p-3">
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-fg">Spend</h2>
@@ -339,7 +338,7 @@ export function SpendPanel() {
           onClick={refresh}
           aria-label="Refresh spend"
           title="Refresh"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg"
         >
           <RefreshCw
             className={`h-4 w-4 ${totalsLoading || itemsLoading ? 'animate-spin' : ''}`}
@@ -358,7 +357,7 @@ export function SpendPanel() {
               type="button"
               onClick={() => chooseGroup(g)}
               aria-pressed={active}
-              className={`min-h-10 flex-1 rounded-control px-2.5 text-xs md:min-h-8 ${
+              className={`min-h-10 flex-1 rounded-control px-2.5 text-xs ${
                 active ? 'bg-surface font-medium text-fg shadow-sm ring-1 ring-border' : 'text-fg-muted hover:text-fg'
               }`}
             >

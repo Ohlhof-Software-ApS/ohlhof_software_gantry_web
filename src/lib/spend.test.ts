@@ -2,17 +2,25 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getSpend, listSpendItems } from '../api/client'
 import type { SpendItemsResponse, SpendResponse, Turn } from '../api/types'
 import {
+  MISSING,
   defaultRange,
+  formatCalls,
+  formatDurationMs,
   formatPeriod,
+  formatTokens,
   formatUsd,
   isComputedCost,
   itemActor,
   itemOrigin,
+  missingTotals,
   nextOffset,
   normalizeBreakdown,
   normalizePeriods,
   normalizeTotals,
+  normalizeTotalsOrMissing,
+  numberOrNull,
   sourceTotals,
+  sourceTotalsOrMissing,
   spendItemsUrl,
   spendUrl,
   turnTotalsOf,
@@ -71,6 +79,111 @@ describe('formatUsd', () => {
   })
 })
 
+describe('formatters for known and missing values', () => {
+  it('keeps the exact output for known values', () => {
+    expect(formatTokens(950)).toBe('950')
+    expect(formatTokens(1234)).toBe('1.2k')
+    expect(formatTokens(2_500_000)).toBe('2.5M')
+    expect(formatDurationMs(850)).toBe('850ms')
+    expect(formatDurationMs(8200)).toBe('8.2s')
+    expect(formatDurationMs(185_000)).toBe('3m 05s')
+    expect(formatCalls(1)).toBe('1 call')
+    expect(formatCalls(3)).toBe('3 calls')
+  })
+
+  it('formats a real 0 as 0', () => {
+    expect(formatUsd(0)).toBe('$0.00')
+    expect(formatTokens(0)).toBe('0')
+    expect(formatDurationMs(0)).toBe('0ms')
+    expect(formatCalls(0)).toBe('0 calls')
+  })
+
+  it('formats missing values as the missing marker, never as 0', () => {
+    expect(MISSING).toBe('—')
+    for (const v of [null, undefined, Number.NaN]) {
+      expect(formatUsd(v)).toBe(MISSING)
+      expect(formatTokens(v)).toBe(MISSING)
+      expect(formatDurationMs(v)).toBe(MISSING)
+      expect(formatCalls(v)).toBe(MISSING)
+    }
+  })
+
+  it('never formats a missing totals field as a zero', () => {
+    const t = normalizeTotalsOrMissing({})
+    expect(formatUsd(t.costUsd)).not.toBe('$0.00')
+    expect(formatCalls(t.calls)).not.toBe('0 calls')
+    expect(formatTokens(t.inputTokens)).not.toBe('0')
+    expect(formatDurationMs(t.durationMs)).not.toBe('0ms')
+    expect(formatUsd(t.costUsd)).toBe('—')
+    expect(formatCalls(t.calls)).toBe('—')
+    expect(formatTokens(t.inputTokens)).toBe('—')
+    expect(formatDurationMs(t.durationMs)).toBe('—')
+  })
+})
+
+describe('numberOrNull', () => {
+  it('accepts finite numbers and numeric strings only', () => {
+    expect(numberOrNull(3)).toBe(3)
+    expect(numberOrNull(0)).toBe(0)
+    expect(numberOrNull('3.5')).toBe(3.5)
+    expect(numberOrNull(' 7 ')).toBe(7)
+    expect(numberOrNull('')).toBeNull()
+    expect(numberOrNull('abc')).toBeNull()
+    expect(numberOrNull(Number.NaN)).toBeNull()
+    expect(numberOrNull(Number.POSITIVE_INFINITY)).toBeNull()
+    expect(numberOrNull({})).toBeNull()
+    expect(numberOrNull(null)).toBeNull()
+    expect(numberOrNull(undefined)).toBeNull()
+  })
+})
+
+describe('null-aware normalizers', () => {
+  it('keeps missing totals fields null', () => {
+    const t = normalizeTotalsOrMissing({ calls: 2, costUsd: 0 })
+    expect(t.calls).toBe(2)
+    expect(t.costUsd).toBe(0)
+    expect(t.inputTokens).toBeNull()
+    expect(t.outputTokens).toBeNull()
+    expect(t.durationMs).toBeNull()
+    expect(t.computedCostCalls).toBeNull()
+    expect(normalizeTotalsOrMissing('junk')).toEqual(missingTotals())
+    expect(normalizeTotalsOrMissing(undefined)).toEqual(missingTotals())
+  })
+
+  it('gives a missing source all-null totals', () => {
+    const s = sourceTotalsOrMissing({ room: { costUsd: 1, calls: 2 } })
+    expect(s.room.costUsd).toBe(1)
+    expect(s.room.calls).toBe(2)
+    expect(s.room.inputTokens).toBeNull()
+    expect(s.runs).toEqual(missingTotals())
+    expect(sourceTotalsOrMissing(undefined).room).toEqual(missingTotals())
+  })
+
+  it('adds run and runs per field when both are present', () => {
+    const s = sourceTotalsOrMissing([
+      { source: 'run', costUsd: 1, calls: 1 },
+      { source: 'runs', costUsd: 2 },
+    ])
+    expect(s.runs.costUsd).toBe(3)
+    expect(s.runs.calls).toBe(1)
+    expect(s.runs.inputTokens).toBeNull()
+  })
+
+  it('keeps the missing fields of a period null', () => {
+    const [p] = normalizePeriods({ periods: [{ period: '2026-05-01', total: { costUsd: 1 } }] })
+    expect(p.total.costUsd).toBe(1)
+    expect(p.total.calls).toBeNull()
+    expect(p.total.inputTokens).toBeNull()
+    expect(p.room).toEqual(missingTotals())
+    expect(p.runs).toEqual(missingTotals())
+  })
+
+  it('sorts a null cost last and keeps ties in input order', () => {
+    const rows = normalizeBreakdown({ a: { calls: 1 }, b: { costUsd: 1 }, c: { costUsd: 2 }, d: { costUsd: 1 } })
+    expect(rows.map((r) => r.key)).toEqual(['c', 'b', 'd', 'a'])
+  })
+})
+
 describe('formatPeriod', () => {
   it('formats each group', () => {
     expect(formatPeriod('2026-05-04', 'day')).toBe('Mon 4 May 2026')
@@ -106,7 +219,7 @@ describe('normalizers', () => {
     const rows = normalizeBreakdown({ a: { calls: 1, costUsd: 1 }, b: { calls: 2, costUsd: 3 } })
     expect(rows.map((r) => r.key)).toEqual(['b', 'a'])
     expect(rows[0].totals.calls).toBe(2)
-    expect(rows[0].totals.inputTokens).toBe(0)
+    expect(rows[0].totals.inputTokens).toBeNull()
   })
 
   it('reads an array breakdown with different key fields', () => {
@@ -307,6 +420,9 @@ describe('server-shaped spend JSON', () => {
     expect(overall.calls).toBe(4)
     expect(overall.costUsd).toBeCloseTo(0.65)
     expect(overall.durationMs).toBe(10500)
+    const overallOrMissing = normalizeTotalsOrMissing(SERVER_SPEND.total)
+    expect(overallOrMissing.calls).toBe(4)
+    expect(overallOrMissing.unknownCostCalls).toBe(0)
   })
 
   it('formats a Monday week key', () => {
