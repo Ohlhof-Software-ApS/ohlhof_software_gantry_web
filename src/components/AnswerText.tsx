@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
-import type { Components } from 'react-markdown'
+import type { Components, Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
 import { EXTERNAL_LINK_PROPS, preCodeInfo } from '../lib/markdown'
@@ -107,6 +107,9 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   )
 }
 
+// Module-level so ReactMarkdown never receives a new plugin array per render.
+const REMARK_PLUGINS: Options['remarkPlugins'] = [remarkGfm]
+
 const MARKDOWN_COMPONENTS: Components = {
   a: ({ href, children }) => (
     <a
@@ -142,13 +145,18 @@ const MARKDOWN_COMPONENTS: Components = {
 /** Props of the answer text renderer. */
 export type AnswerTextProps = { text: string }
 
-/** Renders user and AI text as markdown (GFM, raw HTML skipped) with provenance labels stripped, copyable code blocks and self-scrolling tables. */
-export default function AnswerText({ text }: AnswerTextProps) {
+function AnswerTextImpl({ text }: AnswerTextProps) {
+  const cleaned = useMemo(() => stripProvenanceLabels(text), [text])
   return (
     <div className="min-w-0 max-w-full space-y-3 text-sm leading-relaxed break-words [overflow-wrap:anywhere]">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={MARKDOWN_COMPONENTS}>
-        {stripProvenanceLabels(text)}
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} skipHtml components={MARKDOWN_COMPONENTS}>
+        {cleaned}
       </ReactMarkdown>
     </div>
   )
 }
+
+/** Renders user and AI text as markdown (GFM, raw HTML skipped) with provenance labels stripped, copyable code blocks and self-scrolling tables. */
+const AnswerText = memo(AnswerTextImpl)
+
+export default AnswerText

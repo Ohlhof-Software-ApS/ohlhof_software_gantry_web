@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { Bot, ChevronDown, ChevronRight, Compass, Megaphone, Palette, ShieldAlert, User, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Turn } from '../api/types'
@@ -102,9 +102,11 @@ function ToolRow({ turn, time }: { turn: Turn; time: string }) {
 /** Props of one rendered turn. */
 export type TurnViewProps = { turn: Turn }
 
-/** Renders one turn: Frank as an accent-tinted card on the right, voices as cards with icon, name and model, both as markdown with one compact meta row; tool notes as a compact row. */
-export default function TurnView({ turn }: TurnViewProps) {
-  const time = timeOf(turn.created)
+function TurnViewImpl({ turn }: TurnViewProps) {
+  const time = useMemo(() => timeOf(turn.created), [turn.created])
+  const groups = useMemo(() => groupProvenance(turn.content), [turn.content])
+  const totals = useMemo(() => totalsTextOf(turn), [turn])
+  const meta = useMemo(() => voiceMeta(turn.voice), [turn.voice])
 
   if (turn.role === 'user') {
     return (
@@ -116,7 +118,7 @@ export default function TurnView({ turn }: TurnViewProps) {
             {time && <span className="ml-auto text-fg-subtle">{time}</span>}
           </div>
           <AnswerText text={turn.content} />
-          <AnswerMeta groups={groupProvenance(turn.content)} />
+          <AnswerMeta groups={groups} />
         </div>
       </div>
     )
@@ -126,7 +128,6 @@ export default function TurnView({ turn }: TurnViewProps) {
     return <ToolRow turn={turn} time={time} />
   }
 
-  const meta = voiceMeta(turn.voice)
   const Icon = meta.Icon
   return (
     <article className={`w-full min-w-0 rounded-card border border-l-4 border-border ${meta.border} bg-surface px-4 py-3`}>
@@ -141,7 +142,12 @@ export default function TurnView({ turn }: TurnViewProps) {
       <div className="min-w-0 text-fg">
         <AnswerText text={turn.content} />
       </div>
-      <AnswerMeta groups={groupProvenance(turn.content)} totals={totalsTextOf(turn)} />
+      <AnswerMeta groups={groups} totals={totals} />
     </article>
   )
 }
+
+/** Renders one turn: Frank as an accent-tinted card on the right, voices as cards with icon, name and model, both as markdown with one compact meta row; tool notes as a compact row. */
+const TurnView = memo(TurnViewImpl)
+
+export default TurnView

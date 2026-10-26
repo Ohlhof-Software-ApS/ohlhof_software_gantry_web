@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, TriangleAlert } from 'lucide-react'
 import type { ProvenanceLabel } from '../lib/provenance'
 import { provenanceCountsText } from '../lib/provenanceGroups'
@@ -42,13 +42,15 @@ function Section({ title, items }: { title: string; items: LabelRef[] }) {
 }
 
 /** One compact meta row below an answer: totals, provenance counts expandable to grouped badges, and an expandable warnings note. */
-export function AnswerMeta({ groups, totals, warnings }: AnswerMetaProps) {
+export const AnswerMeta = memo(function AnswerMeta({ groups, totals, warnings }: AnswerMetaProps) {
   const [refsOpen, setRefsOpen] = useState(false)
   const [warningsOpen, setWarningsOpen] = useState(false)
 
-  const msgRefs = toRefs(groups?.messages)
-  const docRefs = toRefs(groups?.documents)
-  const counts = provenanceCountsText(msgRefs.length, docRefs.length)
+  const messages = groups?.messages
+  const documents = groups?.documents
+  const msgRefs = useMemo(() => toRefs(messages), [messages])
+  const docRefs = useMemo(() => toRefs(documents), [documents])
+  const counts = useMemo(() => provenanceCountsText(msgRefs.length, docRefs.length), [msgRefs, docRefs])
   const totalsText = (totals ?? '').trim()
   const warningList = (warnings ?? []).filter((w) => w.trim() !== '')
 
@@ -96,6 +98,6 @@ export function AnswerMeta({ groups, totals, warnings }: AnswerMetaProps) {
       )}
     </div>
   )
-}
+})
 
 export default AnswerMeta

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronUp, UserPlus } from 'lucide-react'
 import type { VoiceState } from '../api/types'
 import { VOICE_IDS } from '../api/types'
@@ -17,21 +17,24 @@ export type VoiceSelectorProps = {
   disabled?: boolean
 }
 
-/** One compact row showing the current voice; a tap opens a list of voices above it with nudge dots and invite chips. */
-export default function VoiceSelector({ voices, selected, onSelect, onInvite, disabled }: VoiceSelectorProps) {
+function VoiceSelectorImpl({ voices, selected, onSelect, onInvite, disabled }: VoiceSelectorProps) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
-  const rows = VOICES.map((id) => {
-    const state = voices.find((v) => v.voiceId === id)
-    const hl = state ? voiceHighlight(state) : null
-    const available = state ? state.available !== false : true
-    const hint = state ? (available ? (hl?.highlighted ? nudgeHint(state) : '') : hl?.hint || 'unavailable') : ''
-    return { id, meta: voiceMeta(id), hl, available, hint }
-  })
-  const nudged = nudgedVoices(voices)
-  const invitable = rows.filter((r) => r.hl?.invitable)
-  const current = voiceMeta(selected)
+  const rows = useMemo(
+    () =>
+      VOICES.map((id) => {
+        const state = voices.find((v) => v.voiceId === id)
+        const hl = state ? voiceHighlight(state) : null
+        const available = state ? state.available !== false : true
+        const hint = state ? (available ? (hl?.highlighted ? nudgeHint(state) : '') : hl?.hint || 'unavailable') : ''
+        return { id, meta: voiceMeta(id), hl, available, hint }
+      }),
+    [voices],
+  )
+  const nudged = useMemo(() => nudgedVoices(voices), [voices])
+  const invitable = useMemo(() => rows.filter((r) => r.hl?.invitable), [rows])
+  const current = useMemo(() => voiceMeta(selected), [selected])
   const CurrentIcon = current.Icon
   const Chevron = open ? ChevronUp : ChevronDown
   const expanded = open && !disabled
@@ -135,3 +138,8 @@ export default function VoiceSelector({ voices, selected, onSelect, onInvite, di
     </div>
   )
 }
+
+/** One compact row showing the current voice; a tap opens a list of voices above it with nudge dots and invite chips. */
+const VoiceSelector = memo(VoiceSelectorImpl)
+
+export default VoiceSelector
