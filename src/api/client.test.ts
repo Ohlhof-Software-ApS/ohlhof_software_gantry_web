@@ -11,6 +11,7 @@ import {
   getToken,
   getTurn,
   isUnauthorized,
+  listManualTasks,
   listRooms,
   listTurns,
   onRequestSucceeded,
@@ -18,6 +19,7 @@ import {
   postTurn,
   rejectAction,
   searchRoom,
+  setManualTaskState,
   setToken,
 } from './client'
 import type { SseFrame } from './sse'
@@ -103,6 +105,55 @@ describe('API client URLs', () => {
 
     await listTurns('ws my space', 10)
     expect(fn.mock.calls[2][0]).toBe('/room/rooms/ws%20my%20space/turns?limit=10')
+  })
+})
+
+describe('manual task calls', () => {
+  it('lists manual tasks with GET /room/manual-tasks and no body', async () => {
+    const task = { id: 4, runId: 'r1', kind: 'other', target: '', text: 'set env', state: 'open' }
+    const fn = stubFetch(() => jsonResponse({ tasks: [task] }))
+    const res = await listManualTasks()
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect(fn.mock.calls[0][0]).toBe('/room/manual-tasks')
+    const init = fn.mock.calls[0][1]
+    expect(init?.method).toBe('GET')
+    expect(init?.body).toBeUndefined()
+    expect(init?.credentials).toBe('same-origin')
+    const headers = init?.headers as Record<string, string>
+    expect(headers['X-Gantry-UI']).toBe('1')
+    expect(headers['Content-Type']).toBeUndefined()
+    expect(res.tasks).toEqual([task])
+  })
+
+  it('posts the state to /room/manual-tasks/id/state with body {state}', async () => {
+    const task = { id: 7, runId: 'r1', kind: 'other', target: '', text: 'x', state: 'done' }
+    const fn = stubFetch(() => jsonResponse({ task }))
+    const res = await setManualTaskState(7, 'done')
+    expect(fn.mock.calls[0][0]).toBe('/room/manual-tasks/7/state')
+    const init = fn.mock.calls[0][1]
+    expect(init?.method).toBe('POST')
+    const headers = init?.headers as Record<string, string>
+    expect(headers['Content-Type']).toBe('application/json')
+    expect(headers['X-Gantry-UI']).toBe('1')
+    expect(JSON.parse(String(init?.body))).toEqual({ state: 'done' })
+    expect(res.task).toEqual(task)
+
+    await setManualTaskState('a b', 'dismissed')
+    expect(fn.mock.calls[1][0]).toBe('/room/manual-tasks/a%20b/state')
+    expect(JSON.parse(String(fn.mock.calls[1][1]?.body))).toEqual({ state: 'dismissed' })
+  })
+
+  it('surfaces a failed state change as ApiError', async () => {
+    stubFetch(() => jsonResponse({ error: 'unknown task' }, 404))
+    let caught: unknown
+    try {
+      await setManualTaskState(99, 'done')
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(ApiError)
+    expect((caught as ApiError).status).toBe(404)
+    expect((caught as ApiError).message).toBe('unknown task')
   })
 })
 

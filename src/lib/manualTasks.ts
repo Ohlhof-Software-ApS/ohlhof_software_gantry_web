@@ -57,3 +57,21 @@ export function taskHeading(t: ManualTaskLike): string {
   const target = String(t.target ?? '').trim()
   return target ? `${kind} · ${target}` : kind
 }
+
+/** The API call that changes the state of one task (`setManualTaskState` in the app, a stub in tests). */
+export type ManualTaskStateSetter = (id: number | string, state: ManualTaskState) => Promise<unknown>
+
+/** Changes the state of task `id` through `setter` and returns the remaining open tasks; on failure the input stays untouched and an Error with the failure message is thrown. */
+export async function changeManualTaskState<T extends ManualTaskLike>(
+  tasks: readonly T[],
+  id: number | string,
+  state: ManualTaskState,
+  setter: ManualTaskStateSetter,
+): Promise<T[]> {
+  try {
+    await setter(id, state)
+  } catch (err) {
+    throw new Error(err instanceof Error ? err.message : String(err))
+  }
+  return openTasks(withoutTask(tasks, id))
+}

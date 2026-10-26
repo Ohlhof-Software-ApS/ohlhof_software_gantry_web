@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Check, ListChecks, X } from 'lucide-react'
 import { listManualTasks, setManualTaskState } from '../api/client'
 import type { ManualTask } from '../api/types'
-import { countOpen, groupByRun, taskHeading, withoutTask } from '../lib/manualTasks'
+import { changeManualTaskState, countOpen, groupByRun, taskHeading } from '../lib/manualTasks'
 import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
 
 function messageOf(err: unknown): string {
@@ -50,18 +50,22 @@ export function ManualTaskList({ refreshKey = 0, onCount }: ManualTaskListProps)
     if (tasks) onCount?.(countOpen(tasks))
   }, [tasks, onCount])
 
-  async function changeState(task: ManualTask, state: 'done' | 'dismissed') {
-    const key = String(task.id)
-    if (pending[key]) return
-    setPending((p) => ({ ...p, [key]: true }))
+  function clearCardError(key: string) {
     setCardErrors((e) => {
       const next = { ...e }
       delete next[key]
       return next
     })
+  }
+
+  async function changeState(task: ManualTask, state: 'done' | 'dismissed') {
+    const key = String(task.id)
+    if (pending[key]) return
+    setPending((p) => ({ ...p, [key]: true }))
+    clearCardError(key)
     try {
-      await setManualTaskState(task.id, state)
-      setTasks((prev) => withoutTask(prev ?? [], task.id))
+      const remaining = await changeManualTaskState(tasks ?? [], task.id, state, setManualTaskState)
+      setTasks(remaining)
       reload()
     } catch (err) {
       setCardErrors((e) => ({ ...e, [key]: messageOf(err) }))
@@ -133,9 +137,17 @@ export function ManualTaskList({ refreshKey = 0, onCount }: ManualTaskListProps)
                     </button>
                   </div>
                   {cardError && (
-                    <p role="alert" className="min-w-0 text-xs break-words text-danger">
-                      {cardError}
-                    </p>
+                    <div role="alert" className="flex min-w-0 items-center gap-2 text-xs text-danger">
+                      <p className="min-w-0 flex-1 break-words">{cardError}</p>
+                      <button
+                        type="button"
+                        onClick={() => clearCardError(key)}
+                        aria-label="Dismiss error"
+                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                    </div>
                   )}
                 </article>
               )

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { countOpen, groupByRun, openTasks, taskHeading, withoutTask } from './manualTasks'
+import { describe, expect, it, vi } from 'vitest'
+import { changeManualTaskState, countOpen, groupByRun, openTasks, taskHeading, withoutTask } from './manualTasks'
 import type { ManualTaskLike } from './manualTasks'
 
 function task(partial: Partial<ManualTaskLike>): ManualTaskLike {
@@ -72,5 +72,47 @@ describe('taskHeading', () => {
   it('shows only the kind without a target and other for a blank kind', () => {
     expect(taskHeading(task({ kind: 'server', target: '  ' }))).toBe('server')
     expect(taskHeading(task({ kind: ' ', target: '' }))).toBe('other')
+  })
+})
+
+describe('changeManualTaskState', () => {
+  const list = [task({ id: 1 }), task({ id: 2 }), task({ id: 3, state: 'done' })]
+
+  it('marks a task done through the setter and removes it from the open list', async () => {
+    const setter = vi.fn(async () => ({ task: {} }))
+    const remaining = await changeManualTaskState(list, 1, 'done', setter)
+    expect(setter).toHaveBeenCalledTimes(1)
+    expect(setter).toHaveBeenCalledWith(1, 'done')
+    expect(remaining.map((t) => t.id)).toEqual([2])
+    expect(list).toHaveLength(3)
+  })
+
+  it('dismisses a task through the setter and removes it from the open list', async () => {
+    const setter = vi.fn(async () => ({ task: {} }))
+    const remaining = await changeManualTaskState(list, '2', 'dismissed', setter)
+    expect(setter).toHaveBeenCalledWith('2', 'dismissed')
+    expect(remaining.map((t) => t.id)).toEqual([1])
+  })
+
+  it('keeps the task and surfaces the error message when the setter fails', async () => {
+    const setter = vi.fn(async () => {
+      throw new Error('unknown task')
+    })
+    await expect(changeManualTaskState(list, 1, 'done', setter)).rejects.toThrow('unknown task')
+    expect(setter).toHaveBeenCalledWith(1, 'done')
+    expect(list.map((t) => t.id)).toEqual([1, 2, 3])
+    expect(openTasks(list).map((t) => t.id)).toContain(1)
+  })
+
+  it('turns a non-Error rejection into an Error with its text', async () => {
+    const setter = vi.fn(() => Promise.reject('offline'))
+    let caught: unknown
+    try {
+      await changeManualTaskState(list, 2, 'dismissed', setter)
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(Error)
+    expect((caught as Error).message).toBe('offline')
   })
 })
