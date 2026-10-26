@@ -1,8 +1,11 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import ReactMarkdown from 'react-markdown'
+import type { Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
-import { parseProvenance } from '../lib/provenance'
-import ProvenanceBadge, { provenanceRefFromSegment } from './ProvenanceBadge'
+import { EXTERNAL_LINK_PROPS, preCodeInfo } from '../lib/markdown'
+import { stripProvenanceLabels } from '../lib/provenanceGroups'
 
 /** One piece of answer text: plain text or a fenced code block. */
 export type AnswerSegment = { kind: 'text' | 'code'; text: string; lang?: string }
@@ -52,19 +55,9 @@ export function splitFences(text: string): AnswerSegment[] {
   return out
 }
 
-// Turns provenance labels such as [verbatim t143], [condensed t87], [journal 2026-10-19]
-// and [artefact path:line] into clickable badges; everything else stays plain text.
-function renderTextSegment(text: string): ReactNode {
-  return parseProvenance(text).map((seg, i) => {
-    if (seg.type === 'text') return <Fragment key={i}>{seg.text}</Fragment>
-    const ref = provenanceRefFromSegment(seg)
-    if (!ref) return <Fragment key={i}>{seg.label.raw}</Fragment>
-    return <ProvenanceBadge key={i} refValue={ref} />
-  })
-}
-
-// A monospace code block with a language header and a copy button.
-function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+// A markdown code block with a language header and a copy button; scrolls horizontally inside itself.
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const { lang, text } = preCodeInfo(children)
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -80,7 +73,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
       if (typeof navigator === 'undefined') return
       const clipboard = navigator.clipboard
       if (!clipboard) return
-      await clipboard.writeText(code)
+      await clipboard.writeText(text)
       setCopied(true)
       if (timer.current) clearTimeout(timer.current)
       timer.current = setTimeout(() => setCopied(false), 1500)
@@ -91,15 +84,15 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
 
   const Icon = copied ? Check : Copy
   return (
-    <div className="overflow-hidden rounded-control border border-border bg-surface-muted">
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-0.5">
+    <div className="min-w-0 max-w-full overflow-hidden rounded-control border border-border bg-surface-muted">
+      <div className="flex items-center justify-between gap-2 border-b border-border pl-3">
         <span className="font-mono text-[11px] text-fg-subtle">{lang ?? 'code'}</span>
         <button
           type="button"
           onClick={() => void copy()}
-          aria-label={copied ? 'Code copied' : 'Copy code'}
+          aria-label="Copy code"
           title={copied ? 'Copied' : 'Copy'}
-          className={`inline-flex min-h-8 items-center gap-1 rounded-control px-2 text-xs hover:bg-surface hover:text-fg ${
+          className={`inline-flex h-10 min-w-10 items-center justify-center gap-1 rounded-control px-2 text-xs hover:bg-surface hover:text-fg ${
             copied ? 'text-success' : 'text-fg-muted'
           }`}
         >
@@ -107,30 +100,55 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 text-xs leading-relaxed text-fg">
-        <code className="font-mono">{code}</code>
+      <pre className="overflow-x-auto overscroll-x-contain whitespace-pre rounded-control bg-surface-muted p-3 font-mono text-xs leading-relaxed text-fg [overflow-wrap:normal]">
+        {children}
       </pre>
     </div>
   )
 }
 
+const MARKDOWN_COMPONENTS: Components = {
+  a: ({ href, children }) => (
+    <a
+      href={href}
+      {...EXTERNAL_LINK_PROPS}
+      className="text-accent underline underline-offset-2 [overflow-wrap:anywhere] hover:text-accent-hover"
+    >
+      {children}
+    </a>
+  ),
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  code: ({ className, children }) => (
+    <code className={`rounded bg-surface-muted px-1 font-mono text-[0.85em] ${className ?? ''}`}>{children}</code>
+  ),
+  table: ({ children }) => (
+    <div className="max-w-full overflow-x-auto overscroll-x-contain">
+      <table className="border-collapse text-xs">{children}</table>
+    </div>
+  ),
+  th: ({ children }) => <th className="border border-border px-2 py-1 text-left font-semibold">{children}</th>,
+  td: ({ children }) => <td className="border border-border px-2 py-1 text-left align-top">{children}</td>,
+  h1: ({ children }) => <h3 className="text-base font-semibold">{children}</h3>,
+  h2: ({ children }) => <h3 className="text-base font-semibold">{children}</h3>,
+  h3: ({ children }) => <h4 className="text-sm font-semibold">{children}</h4>,
+  h4: ({ children }) => <h4 className="text-sm font-semibold">{children}</h4>,
+  ul: ({ children }) => <ul className="list-disc space-y-1 pl-5">{children}</ul>,
+  ol: ({ children }) => <ol className="list-decimal space-y-1 pl-5">{children}</ol>,
+  blockquote: ({ children }) => (
+    <blockquote className="border-l-2 border-border pl-3 text-fg-muted">{children}</blockquote>
+  ),
+}
+
 /** Props of the answer text renderer. */
 export type AnswerTextProps = { text: string }
 
-/** Renders answer text with preserved line breaks, provenance badges and fenced code blocks with a copy button. */
+/** Renders user and AI text as markdown (GFM, raw HTML skipped) with provenance labels stripped, copyable code blocks and self-scrolling tables. */
 export default function AnswerText({ text }: AnswerTextProps) {
-  const segments = splitFences(text)
   return (
-    <div className="flex min-w-0 flex-col gap-2 text-sm">
-      {segments.map((s, i) =>
-        s.kind === 'code' ? (
-          <CodeBlock key={i} code={s.text} lang={s.lang} />
-        ) : (
-          <div key={i} className="leading-relaxed whitespace-pre-wrap break-words">
-            {renderTextSegment(s.text)}
-          </div>
-        ),
-      )}
+    <div className="min-w-0 max-w-full space-y-3 text-sm leading-relaxed break-words [overflow-wrap:anywhere]">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={MARKDOWN_COMPONENTS}>
+        {stripProvenanceLabels(text)}
+      </ReactMarkdown>
     </div>
   )
 }

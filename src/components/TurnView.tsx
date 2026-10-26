@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { Bot, ChevronDown, ChevronRight, Compass, Megaphone, Palette, ShieldAlert, User, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Turn } from '../api/types'
+import { groupProvenance } from '../lib/provenanceGroups'
 import { formatCalls, formatDurationMs, formatTokens, formatUsd, turnTotalsOf } from '../lib/spend'
+import AnswerMeta from './AnswerMeta'
 import AnswerText from './AnswerText'
 
 /** How one voice is shown: label, icon and token-based colour classes (border, text, soft background). */
@@ -62,6 +64,14 @@ function timeOf(created: string): string {
   return d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
 }
 
+function totalsTextOf(turn: Turn): string | undefined {
+  const totals = turnTotalsOf(turn)
+  if (!totals) return undefined
+  return `${formatCalls(totals.calls)} · ${formatTokens(totals.inputTokens)} in / ${formatTokens(
+    totals.outputTokens,
+  )} out · ${formatUsd(totals.costUsd)} · ${formatDurationMs(totals.durationMs)}`
+}
+
 function ToolRow({ turn, time }: { turn: Turn; time: string }) {
   const [open, setOpen] = useState(false)
   const firstLine = turn.content.split('\n')[0] ?? ''
@@ -92,20 +102,21 @@ function ToolRow({ turn, time }: { turn: Turn; time: string }) {
 /** Props of one rendered turn. */
 export type TurnViewProps = { turn: Turn }
 
-/** Renders one turn: Frank as an accent-tinted card on the right, voices as cards with icon, name, model and a call totals footer, tool notes as a compact row. */
+/** Renders one turn: Frank as an accent-tinted card on the right, voices as cards with icon, name and model, both as markdown with one compact meta row; tool notes as a compact row. */
 export default function TurnView({ turn }: TurnViewProps) {
   const time = timeOf(turn.created)
 
   if (turn.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="w-full rounded-card border border-accent/20 bg-accent-soft px-4 py-3 text-fg md:max-w-[80%]">
+        <div className="w-full min-w-0 rounded-card border border-accent/20 bg-accent-soft px-4 py-3 text-fg md:max-w-[80%]">
           <div className="mb-1.5 flex items-center gap-2 text-xs">
             <User className="h-4 w-4 text-accent" strokeWidth={1.75} aria-hidden="true" />
             <span className="font-semibold">Frank</span>
             {time && <span className="ml-auto text-fg-subtle">{time}</span>}
           </div>
           <AnswerText text={turn.content} />
+          <AnswerMeta groups={groupProvenance(turn.content)} />
         </div>
       </div>
     )
@@ -117,9 +128,8 @@ export default function TurnView({ turn }: TurnViewProps) {
 
   const meta = voiceMeta(turn.voice)
   const Icon = meta.Icon
-  const totals = turnTotalsOf(turn)
   return (
-    <article className={`w-full rounded-card border border-l-4 border-border ${meta.border} bg-surface px-4 py-3`}>
+    <article className={`w-full min-w-0 rounded-card border border-l-4 border-border ${meta.border} bg-surface px-4 py-3`}>
       <header className="mb-2 flex min-w-0 items-center gap-2">
         <span className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-control ${meta.soft} ${meta.text}`}>
           <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
@@ -128,15 +138,10 @@ export default function TurnView({ turn }: TurnViewProps) {
         {turn.model && <span className="min-w-0 truncate text-xs text-fg-subtle">{turn.model}</span>}
         {time && <span className="ml-auto shrink-0 text-xs text-fg-subtle">{time}</span>}
       </header>
-      <div className="text-fg">
+      <div className="min-w-0 text-fg">
         <AnswerText text={turn.content} />
       </div>
-      {totals && (
-        <p className="mt-2 text-xs text-fg-subtle tabular-nums">
-          {formatCalls(totals.calls)} · {formatTokens(totals.inputTokens)} in / {formatTokens(totals.outputTokens)} out ·{' '}
-          {formatUsd(totals.costUsd)} · {formatDurationMs(totals.durationMs)}
-        </p>
-      )}
+      <AnswerMeta groups={groupProvenance(turn.content)} totals={totalsTextOf(turn)} />
     </article>
   )
 }
