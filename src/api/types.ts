@@ -44,6 +44,26 @@ export interface StatusResponse {
   runs: RunSummary[]
 }
 
+/** GET /room/runs/`runId` response: one run with its current step, work package (implement only) and log tail; extra fields are tolerated. */
+export interface RunDetailResponse {
+  runId?: string
+  summary?: RunSummary
+  state?: Record<string, unknown>
+  escalations?: unknown[]
+  step?: unknown
+  wp?: { index?: number; title?: string } | null
+  logTail?: string
+  [key: string]: unknown
+}
+
+/** GET /room/version response: the build triple of the running binary; extra fields are tolerated. */
+export interface VersionResponse {
+  version?: string
+  commit?: string
+  buildTime?: string
+  [key: string]: unknown
+}
+
 /** The kind of a room. */
 export type RoomKind = 'workspace' | 'general'
 

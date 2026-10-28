@@ -15,6 +15,7 @@ import type {
   ManualTasksResponse,
   PostTurnRequest,
   RoomsResponse,
+  RunDetailResponse,
   SearchResponse,
   SpendGroup,
   SpendItemsResponse,
@@ -24,6 +25,7 @@ import type {
   TurnImageInput,
   TurnResponse,
   TurnsResponse,
+  VersionResponse,
   VoicesResponse,
 } from './types'
 import { spendItemsQuery, spendQuery } from '../lib/spend'
@@ -246,6 +248,16 @@ export function getHealth(): Promise<HealthResponse> {
 /** GET /room/status: the runs of the run queue. */
 export function getStatus(): Promise<StatusResponse> {
   return request<StatusResponse>('GET', '/status')
+}
+
+/** GET /room/runs/`runId`: one run with step, work package and log tail. */
+export function getRunDetail(runId: string): Promise<RunDetailResponse> {
+  return request<RunDetailResponse>('GET', '/runs/' + seg(runId))
+}
+
+/** GET /room/version: version, git commit and build time of the running Gantry binary. */
+export function getVersion(): Promise<VersionResponse> {
+  return request<VersionResponse>('GET', '/version')
 }
 
 /** GET /room/rooms: all rooms. */
