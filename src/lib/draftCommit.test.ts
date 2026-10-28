@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { DRAFT_COMMIT_IDLE_MS, createDraftCommitter, shouldCommit } from './draftCommit'
+import { DRAFT_COMMIT_IDLE_MS, createDraftCommitter, createRoomDraftCommitter, shouldCommit } from './draftCommit'
 import type { TimerApi } from './draftCommit'
 
 beforeEach(() => {
@@ -228,5 +228,91 @@ describe('injected timers', () => {
     for (const e of [...pending.values()]) e.fn()
     expect(commit).toHaveBeenCalledTimes(1)
     expect(commit).toHaveBeenCalledWith('ab', 'idle')
+  })
+})
+
+function fakeTimers() {
+  const pending = new Map<number, () => void>()
+  let seq = 0
+  const timers: TimerApi = {
+    setTimeout(fn) {
+      const id = ++seq
+      pending.set(id, fn)
+      return id
+    },
+    clearTimeout(handle) {
+      pending.delete(handle as number)
+    },
+  }
+  const fireAll = () => {
+    for (const [id, fn] of [...pending.entries()]) {
+      pending.delete(id)
+      fn()
+    }
+  }
+  return { timers, fireAll, pending }
+}
+
+describe('createRoomDraftCommitter', () => {
+  it('commits text changed within the idle delay to the previous room with reason roomSwitch', () => {
+    const t = fakeTimers()
+    const commit = vi.fn()
+    const c = createRoomDraftCommitter({ roomId: 'ws-a', initial: '', commit, timers: t.timers })
+    c.change('hello')
+    c.switchRoom('ws-b', 'other')
+    expect(commit).toHaveBeenCalledTimes(1)
+    expect(commit).toHaveBeenCalledWith('ws-a', 'hello', 'roomSwitch')
+    expect(c.roomId).toBe('ws-b')
+    expect(c.current()).toBe('other')
+  })
+
+  it('never fires an idle commit scheduled before the switch', () => {
+    const t = fakeTimers()
+    const commit = vi.fn()
+    const c = createRoomDraftCommitter({ roomId: 'ws-a', initial: '', commit, timers: t.timers })
+    c.change('hello')
+    c.switchRoom('ws-b', 'other')
+    t.fireAll()
+    expect(commit).toHaveBeenCalledTimes(1)
+    expect(commit.mock.calls.some((call) => call[0] === 'ws-b')).toBe(false)
+  })
+
+  it('commits later typing to the new room on idle', () => {
+    const t = fakeTimers()
+    const commit = vi.fn()
+    const c = createRoomDraftCommitter({ roomId: 'ws-a', initial: '', commit, timers: t.timers })
+    c.change('hello')
+    c.switchRoom('ws-b', 'other')
+    c.change('x')
+    t.fireAll()
+    expect(commit).toHaveBeenLastCalledWith('ws-b', 'x', 'idle')
+    expect(commit).toHaveBeenCalledTimes(2)
+  })
+
+  it('commits nothing when switching without pending changes, and a switch to the same room is a no-op', () => {
+    const t = fakeTimers()
+    const commit = vi.fn()
+    const c = createRoomDraftCommitter({ roomId: 'ws-a', initial: 'kept', commit, timers: t.timers })
+    c.switchRoom('ws-b', '')
+    expect(commit).not.toHaveBeenCalled()
+    c.change('y')
+    c.switchRoom('ws-b', 'ignored')
+    expect(commit).not.toHaveBeenCalled()
+    expect(c.current()).toBe('y')
+    t.fireAll()
+    expect(commit).toHaveBeenCalledWith('ws-b', 'y', 'idle')
+  })
+
+  it('flush commits for the current room and returns the text', () => {
+    const t = fakeTimers()
+    const commit = vi.fn()
+    const c = createRoomDraftCommitter({ roomId: 'ws-a', initial: '', commit, timers: t.timers })
+    c.change('go')
+    expect(c.flush('send')).toBe('go')
+    expect(commit).toHaveBeenCalledWith('ws-a', 'go', 'send')
+    c.change('more')
+    c.dispose()
+    t.fireAll()
+    expect(commit).toHaveBeenCalledTimes(1)
   })
 })

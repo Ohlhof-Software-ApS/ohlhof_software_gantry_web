@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Inbox, RotateCw, TriangleAlert } from 'lucide-react'
 import { getInbox } from '../api/client'
 import type { InboxEscalation, RoomAction } from '../api/types'
+import { inboxBadgeCount } from '../lib/manualTasks'
 import EscalationCard from './EscalationCard'
 import ManualTaskList from './ManualTaskList'
 import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
@@ -18,12 +19,15 @@ export type InboxPanelProps = {
   onCount?: (n: number) => void
 }
 
-/** Lists the open manual tasks of finished runs and the waiting Gantry escalations; answers are only proposed as actions that still need approval. */
+/** Lists the open manual tasks of finished runs and the waiting Gantry escalations; answers are only proposed as actions that still need approval. The count report sums waiting escalations and open manual tasks. */
 export function InboxPanel({ roomId, refreshKey = 0, onAnswered, onCount }: InboxPanelProps) {
   const [items, setItems] = useState<InboxEscalation[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [reload, setReload] = useState(0)
+  const [manualOpen, setManualOpen] = useState(0)
+
+  const onManualCount = useCallback((n: number) => setManualOpen(n), [])
 
   useEffect(() => {
     let active = true
@@ -46,8 +50,8 @@ export function InboxPanel({ roomId, refreshKey = 0, onAnswered, onCount }: Inbo
   }, [reload, refreshKey])
 
   useEffect(() => {
-    if (items) onCount?.(items.length)
-  }, [items, onCount])
+    if (items) onCount?.(inboxBadgeCount(items.length, manualOpen))
+  }, [items, manualOpen, onCount])
 
   function submitted(action: RoomAction) {
     onAnswered?.(action)
@@ -72,7 +76,7 @@ export function InboxPanel({ roomId, refreshKey = 0, onAnswered, onCount }: Inbo
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-4 p-3">
-      <ManualTaskList refreshKey={refreshKey} />
+      <ManualTaskList refreshKey={refreshKey} onCount={onManualCount} />
       <div className="flex min-w-0 flex-col gap-3">
         <div className="flex items-center gap-2">
           <h2 className="flex-1 text-sm font-semibold text-fg">

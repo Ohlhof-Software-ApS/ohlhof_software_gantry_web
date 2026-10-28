@@ -1,3 +1,7 @@
+import type { ManualTaskState } from '../api/types'
+
+export type { ManualTaskState } from '../api/types'
+
 /** The structural shape of a manual task the helpers read (compatible with the API `ManualTask`). */
 export interface ManualTaskLike {
   id: number | string
@@ -7,9 +11,6 @@ export interface ManualTaskLike {
   text: string
   state: string
 }
-
-/** The states a manual task can have. */
-export type ManualTaskState = 'open' | 'done' | 'dismissed'
 
 /** The open tasks of one run, in input order. */
 export interface ManualTaskGroup<T> {
@@ -49,6 +50,18 @@ export function withoutTask<T extends ManualTaskLike>(tasks: readonly T[], id: n
 /** The number of open tasks. */
 export function countOpen(tasks: readonly ManualTaskLike[]): number {
   return openTasks(tasks).length
+}
+
+function badgePart(n: number | null | undefined): number {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0
+}
+
+/** The inbox badge count: waiting escalations plus open manual tasks; missing, non-finite or negative parts count as 0. */
+export function inboxBadgeCount(
+  waitingEscalations: number | null | undefined,
+  openManualTasks: number | null | undefined,
+): number {
+  return badgePart(waitingEscalations) + badgePart(openManualTasks)
 }
 
 /** The card heading of a task: kind plus ` · target` when set; `other` for a blank kind. */

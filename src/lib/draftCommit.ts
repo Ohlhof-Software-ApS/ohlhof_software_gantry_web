@@ -104,3 +104,69 @@ export function createDraftCommitter(opts: {
     lastCommitted: () => last,
   }
 }
+
+/** A draft committer bound to a room: every commit names the room the text was typed in. */
+export interface RoomDraftCommitter {
+  /** Schedules an idle commit for the current room. */
+  change(text: string): void
+  /** Commits pending text now for the current room and returns the current text. */
+  flush(reason: Exclude<DraftCommitReason, 'idle'>): string
+  /** External committed text for the current room; returns the text to show, or null when local typing or an echo wins. */
+  resync(text: string): string | null
+  /** Commits pending text to the previous room with reason `roomSwitch`, then rebinds to `nextRoomId` with `nextInitial`. */
+  switchRoom(nextRoomId: string, nextInitial: string): void
+  /** Cancels the idle timer without committing. */
+  dispose(): void
+  /** The current local text. */
+  current(): string
+  /** The room the committer is bound to. */
+  readonly roomId: string
+}
+
+/** A draft committer bound to a room: every commit names the room the text was typed in, and a room switch commits pending text to the previous room. */
+export function createRoomDraftCommitter(opts: {
+  roomId: string
+  initial: string
+  commit: (roomId: string, text: string, reason: DraftCommitReason) => void
+  idleMs?: number
+  timers?: TimerApi
+}): RoomDraftCommitter {
+  let roomId = opts.roomId
+
+  const make = (boundRoomId: string, initial: string): DraftCommitter =>
+    createDraftCommitter({
+      initial,
+      commit: (text, reason) => opts.commit(boundRoomId, text, reason),
+      idleMs: opts.idleMs,
+      timers: opts.timers,
+    })
+
+  let inner = make(roomId, opts.initial)
+
+  return {
+    change(text) {
+      inner.change(text)
+    },
+    flush(reason) {
+      return inner.flush(reason)
+    },
+    resync(text) {
+      return inner.resync(text)
+    },
+    switchRoom(nextRoomId, nextInitial) {
+      if (nextRoomId === roomId) return
+      inner.cancel()
+      const text = inner.current()
+      if (shouldCommit(text, inner.lastCommitted())) opts.commit(roomId, text, 'roomSwitch')
+      roomId = nextRoomId
+      inner = make(nextRoomId, nextInitial)
+    },
+    dispose() {
+      inner.cancel()
+    },
+    current: () => inner.current(),
+    get roomId() {
+      return roomId
+    },
+  }
+}

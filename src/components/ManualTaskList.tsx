@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Check, ListChecks, X } from 'lucide-react'
 import { listManualTasks, setManualTaskState } from '../api/client'
-import type { ManualTask } from '../api/types'
+import type { ManualTask, ManualTaskState } from '../api/types'
 import { changeManualTaskState, countOpen, groupByRun, taskHeading } from '../lib/manualTasks'
 import { EmptyState, ErrorState, LoadingSkeleton } from './PanelStates'
 
@@ -12,10 +12,13 @@ function messageOf(err: unknown): string {
 const BUTTON =
   'inline-flex min-h-11 items-center justify-center gap-1.5 rounded-control px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50'
 
+const DISMISS_BUTTON =
+  'inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent'
+
 /** Props of the manual task list: an external refresh key and the open count report. */
 export type ManualTaskListProps = { refreshKey?: number; onCount?: (n: number) => void }
 
-/** The open manual tasks from finished runs, grouped by run, with Done and Dismiss buttons that only change the task state. */
+/** The open manual tasks from finished runs, grouped by run, with Done and Dismiss buttons that only change the task state; list and card errors are dismissable. */
 export function ManualTaskList({ refreshKey = 0, onCount }: ManualTaskListProps) {
   const [tasks, setTasks] = useState<ManualTask[] | null>(null)
   const [loading, setLoading] = useState(false)
@@ -58,7 +61,11 @@ export function ManualTaskList({ refreshKey = 0, onCount }: ManualTaskListProps)
     })
   }
 
-  async function changeState(task: ManualTask, state: 'done' | 'dismissed') {
+  function clearListError() {
+    setError(null)
+  }
+
+  async function changeState(task: ManualTask, state: Exclude<ManualTaskState, 'open'>) {
     const key = String(task.id)
     if (pending[key]) return
     setPending((p) => ({ ...p, [key]: true }))
@@ -78,11 +85,22 @@ export function ManualTaskList({ refreshKey = 0, onCount }: ManualTaskListProps)
     }
   }
 
+  const listError = error ? (
+    <div className="flex min-w-0 items-start gap-2">
+      <div className="min-w-0 flex-1">
+        <ErrorState message={error} onRetry={reload} />
+      </div>
+      <button type="button" onClick={clearListError} aria-label="Dismiss error" className={DISMISS_BUTTON}>
+        <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+      </button>
+    </div>
+  ) : null
+
   const groups = tasks ? groupByRun(tasks) : []
   const open = tasks ? countOpen(tasks) : null
 
   let body
-  if (tasks === null && error) body = <ErrorState message={error} onRetry={reload} />
+  if (tasks === null && listError) body = listError
   else if (tasks === null) body = <LoadingSkeleton rows={2} />
   else if (groups.length === 0)
     body = (
@@ -143,7 +161,7 @@ export function ManualTaskList({ refreshKey = 0, onCount }: ManualTaskListProps)
                         type="button"
                         onClick={() => clearCardError(key)}
                         aria-label="Dismiss error"
-                        className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-control text-fg-muted hover:bg-surface-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        className={DISMISS_BUTTON}
                       >
                         <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                       </button>
@@ -162,7 +180,7 @@ export function ManualTaskList({ refreshKey = 0, onCount }: ManualTaskListProps)
       <h2 className="text-sm font-semibold text-fg">
         Manual tasks <span className="font-normal text-fg-subtle tabular-nums">{open === null ? '' : open}</span>
       </h2>
-      {tasks !== null && error && <ErrorState message={error} onRetry={reload} />}
+      {tasks !== null && listError}
       {body}
     </section>
   )

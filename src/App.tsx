@@ -18,6 +18,7 @@ import {
   getStatus,
   isUnauthorized,
   listActions,
+  listManualTasks,
   listRooms,
   onRequestSucceeded,
   onUnauthorized,
@@ -42,6 +43,7 @@ import { useRoomChats } from './hooks/useRoomChats'
 import { badgeState, badgeTitle } from './lib/countBadge'
 import { reduceBanner } from './lib/errorBanner'
 import type { BannerEvent, BannerState } from './lib/errorBanner'
+import { countOpen, inboxBadgeCount } from './lib/manualTasks'
 import { orderRooms } from './lib/rooms'
 import { readActiveView, readPanelCollapsed, writeActiveView, writePanelCollapsed } from './lib/uiPersist'
 import type { StorageLike } from './lib/uiPersist'
@@ -87,6 +89,17 @@ function uiStorage(): StorageLike | null {
 
 function initialView(): MobileView {
   return readActiveView(uiStorage()) ?? 'chat'
+}
+
+// The inbox badge count: waiting escalations plus open manual tasks; a failed escalation fetch rejects (badge failure), a failed manual-task fetch counts as 0.
+async function loadInboxCount(): Promise<number> {
+  const [inbox, openTasks] = await Promise.all([
+    getInbox(),
+    listManualTasks()
+      .then((res) => countOpen(Array.isArray(res.tasks) ? res.tasks : []))
+      .catch(() => 0),
+  ])
+  return inboxBadgeCount((inbox.escalations ?? []).length, openTasks)
 }
 
 // A count badge built on lib/countBadge: hidden at 0, a failure or unknown marker instead of a false 0.
@@ -196,7 +209,7 @@ function App() {
   }, [authVersion, loadRooms])
 
   const inboxCount = usePolling(
-    () => (unauthorized ? Promise.resolve(null) : getInbox()),
+    () => (unauthorized ? Promise.resolve(null) : loadInboxCount()),
     COUNT_POLL_MS,
     [authVersion, unauthorized],
   )
@@ -214,7 +227,7 @@ function App() {
   const refreshActionsCount = actionsCount.refresh
 
   const polledCounts: Record<SidePanel, number | undefined> = {
-    inbox: inboxCount.data ? (inboxCount.data.escalations ?? []).length : undefined,
+    inbox: typeof inboxCount.data === 'number' ? inboxCount.data : undefined,
     actions: actionsCount.data ? (actionsCount.data.actions ?? []).length : undefined,
     status: statusCount.data
       ? (statusCount.data.runs ?? []).filter((r) => ACTIVE_RUN_STATUSES.has(r.status)).length

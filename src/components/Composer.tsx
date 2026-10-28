@@ -3,7 +3,7 @@ import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from 'react'
 import { ImagePlus, Send, Square } from 'lucide-react'
 import { MAX_IMAGES_PER_TURN } from '../api/client'
 import { composerKeyAction } from '../lib/composerKeys'
-import { createDraftCommitter } from '../lib/draftCommit'
+import { createRoomDraftCommitter } from '../lib/draftCommit'
 
 const MAX_TEXTAREA_PX = 192
 
@@ -41,14 +41,20 @@ function ComposerImpl({
   apiRef,
 }: ComposerProps) {
   const [text, setText] = useState(committedDraft)
-  // One committer per composer instance; the composer is keyed by roomId, so the captured room is the right one.
+  const setDraftRef = useRef(setDraft)
+  setDraftRef.current = setDraft
+  // One room-bound committer per composer instance: every commit names the room the text was typed in.
   const [committer] = useState(() =>
-    createDraftCommitter({ initial: committedDraft, commit: (value) => setDraft(roomId, value) }),
+    createRoomDraftCommitter({
+      roomId,
+      initial: committedDraft,
+      commit: (rid, value) => setDraftRef.current(rid, value),
+    }),
   )
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
-  // Commits the current text to this composer's room when it differs from the last commit; returns the current text.
+  // Commits the current text to the bound room when it differs from the last commit; returns the current text.
   const commitNow = useCallback((): string => committer.flush('send'), [committer])
 
   useEffect(() => {
@@ -59,7 +65,7 @@ function ComposerImpl({
     }
   }, [apiRef, commitNow])
 
-  // Unmount (room switch via key, or the chat view leaving): commit to the room captured by this composer.
+  // Unmount (room switch via key, or the chat view leaving): commit to the room bound to this composer.
   useEffect(
     () => () => {
       committer.flush('roomSwitch')
@@ -83,11 +89,19 @@ function ComposerImpl({
     }
   }, [committer])
 
+  // Room switch while mounted: pending text goes to the previous room, then the new room's draft is shown.
+  useEffect(() => {
+    if (committer.roomId === roomId) return
+    committer.switchRoom(roomId, committedDraft)
+    setText(committedDraft)
+  }, [committer, roomId, committedDraft])
+
   // Adopts external draft changes (send clear, failure restore) unless the local text has uncommitted typing; ignores echoes of own commits.
   useEffect(() => {
+    if (committer.roomId !== roomId) return
     const next = committer.resync(committedDraft)
     if (next !== null) setText(next)
-  }, [committer, committedDraft])
+  }, [committer, roomId, committedDraft])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -184,7 +198,7 @@ function ComposerImpl({
   )
 }
 
-/** The composer row: holds the in-progress text locally and commits it to the room draft on idle, blur, unmount and send. */
+/** The composer row: holds the in-progress text locally and commits it to the room draft on idle, blur, room switch, unmount and send. */
 const Composer = memo(ComposerImpl)
 
 export default Composer

@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { changeManualTaskState, countOpen, groupByRun, openTasks, taskHeading, withoutTask } from './manualTasks'
+import {
+  changeManualTaskState,
+  countOpen,
+  groupByRun,
+  inboxBadgeCount,
+  openTasks,
+  taskHeading,
+  withoutTask,
+} from './manualTasks'
 import type { ManualTaskLike } from './manualTasks'
 
 function task(partial: Partial<ManualTaskLike>): ManualTaskLike {
@@ -72,6 +80,20 @@ describe('taskHeading', () => {
   it('shows only the kind without a target and other for a blank kind', () => {
     expect(taskHeading(task({ kind: 'server', target: '  ' }))).toBe('server')
     expect(taskHeading(task({ kind: ' ', target: '' }))).toBe('other')
+  })
+})
+
+describe('inboxBadgeCount', () => {
+  it('sums waiting escalations and open manual tasks', () => {
+    expect(inboxBadgeCount(2, 3)).toBe(5)
+    expect(inboxBadgeCount(0, 4)).toBe(4)
+  })
+
+  it('counts missing, non-finite or negative parts as 0', () => {
+    expect(inboxBadgeCount(3, undefined)).toBe(3)
+    expect(inboxBadgeCount(null, 2)).toBe(2)
+    expect(inboxBadgeCount(NaN, -1)).toBe(0)
+    expect(inboxBadgeCount(Infinity, 1)).toBe(1)
   })
 })
 
